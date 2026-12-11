@@ -1,12 +1,32 @@
-﻿{
+{
   "name": "ball-brick-arcade",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "private": true,
-  "description": "A small browser brick breaker game with a Node.js score backend.",
+  "type": "module",
+  "description": "A React, TypeScript, and Three.js brick breaker with a Node.js score API.",
   "scripts": {
-    "start": "node server.js"
+    "dev": "concurrently -k \"tsx watch server.ts\" \"vite --host 0.0.0.0\"",
+    "build": "tsc -p tsconfig.app.json && vite build && tsc -p tsconfig.server.json",
+    "start": "node dist-server/server.js",
+    "typecheck": "tsc -p tsconfig.app.json && tsc -p tsconfig.server.json --noEmit"
   },
   "engines": {
-    "node": ">=18"
+    "node": ">=20"
+  },
+  "dependencies": {
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "three": "^0.187.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.10.0",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@types/three": "^0.185.4",
+    "@vitejs/plugin-react": "^6.3.1",
+    "concurrently": "^9.2.0",
+    "tsx": "^4.20.6",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.2"
   }
 }
