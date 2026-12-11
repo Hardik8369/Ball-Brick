@@ -2,8 +2,27 @@
 import { createSession, finishSession, getHighScores, updateSessionScore } from './api';
 import type { GameScreen, HighScore, PlayerProfile, SessionResult } from './types';
 import type { ArcadeScene } from './game/ArcadeScene';
+import { SoundEffects } from './game/SoundEffects';
+import type { SoundEffectName, SoundSettings } from './game/SoundEffects';
 
 const PROFILE_STORAGE_KEY = 'ball-brick.player-profile.v1';
+const SOUND_STORAGE_KEY = 'ball-brick.sound-settings.v1';
+
+function loadSoundSettings(): SoundSettings {
+  try {
+    const raw = localStorage.getItem(SOUND_STORAGE_KEY);
+    if (!raw) return { volume: 0.25, muted: false };
+    const value: unknown = JSON.parse(raw);
+    if (typeof value !== 'object' || value === null) return { volume: 0.25, muted: false };
+    const settings = value as Partial<SoundSettings>;
+    return {
+      volume: typeof settings.volume === 'number' ? Math.max(0, Math.min(1, settings.volume)) : 0.25,
+      muted: settings.muted === true,
+    };
+  } catch {
+    return { volume: 0.25, muted: false };
+  }
+}
 
 function isPlayerProfile(value: unknown): value is PlayerProfile {
   if (typeof value !== 'object' || value === null) return false;
@@ -23,6 +42,7 @@ interface DialogState {
 export function App() {
   const sceneHost = useRef<HTMLDivElement>(null);
   const scene = useRef<ArcadeScene | null>(null);
+  const sound = useRef<SoundEffects | null>(null);
   const sessionId = useRef<string | null>(null);
   const currentScore = useRef(0);
   const scoreQueue = useRef<Promise<void>>(Promise.resolve());
@@ -34,6 +54,7 @@ export function App() {
   const [lives, setLives] = useState(3);
   const [level, setLevel] = useState(1);
   const [ballReady, setBallReady] = useState(false);
+  const [soundSettings, setSoundSettings] = useState<SoundSettings>(loadSoundSettings);
   const [scores, setScores] = useState<HighScore[]>([]);
   const [scoresUnavailable, setScoresUnavailable] = useState(false);
   const [dialog, setDialog] = useState<DialogState | null>(null);
@@ -41,6 +62,7 @@ export function App() {
   const [toast, setToast] = useState('');
 
   const notify = useCallback((message: string) => setToast(message), []);
+  const playSound = useCallback((name: SoundEffectName) => sound.current?.play(name), []);
 
   const refreshScores = useCallback(async () => {
     try {
@@ -127,8 +149,17 @@ export function App() {
     return () => window.clearTimeout(timer);
   }, [toast]);
 
+  useEffect(() => {
+    sound.current?.configure(soundSettings);
+    try {
+      localStorage.setItem(SOUND_STORAGE_KEY, JSON.stringify(soundSettings));
+    } catch {
+      // Sound settings still work for this visit if browser storage is disabled.
+    }
+  }, [soundSettings]);
+
   const startGame = useCallback(async () => {
-    if (screen === 'playing' || screen === 'starting') return;
+    if (screen === 'playing' || screen === 'starting' || screen === 'paused') return;
     if (!profile) {
       setScreen('profile');
       return;
@@ -136,6 +167,8 @@ export function App() {
     setDialog(null);
     setScreen('starting');
     try {
+      sound.current ??= new SoundEffects(soundSettings);
+      void sound.current.unlock().catch(() => undefined);
       if (!scene.current && sceneHost.current) {
         const { ArcadeScene: Scene } = await import('./game/ArcadeScene');
         scene.current = new Scene(sceneHost.current, {
@@ -144,6 +177,7 @@ export function App() {
           onLevelChange: setLevel,
           onPowerUp: notify,
           onBallReady: setBallReady,
+          onSound: playSound,
           onGameOver: result => { void onGameOver(result); },
         });
       }
@@ -161,7 +195,7 @@ export function App() {
       setScreen('menu');
       notify(`Could not start a game. Start the local server first. ${error instanceof Error ? error.message : ''}`);
     }
-  }, [notify, onGameOver, onScoreChange, profile, screen]);
+  }, [notify, onGameOver, onScoreChange, playSound, profile, screen, soundSettings]);
 
   const saveProfile = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -199,7 +233,7 @@ export function App() {
   };
 
   const quitToMenu = useCallback(async () => {
-    if (screen === 'playing') {
+    if (screen === 'playing' || screen === 'paused') {
       scene.current?.hide();
       setBallReady(false);
       setScreen('menu');
@@ -215,12 +249,28 @@ export function App() {
     }
   }, [closeSession, notify, screen]);
 
+  const pauseGame = useCallback(() => {
+    if (screen !== 'playing') return;
+    scene.current?.pause();
+    setScreen('paused');
+  }, [screen]);
+
+  const resumeGame = useCallback(() => {
+    if (screen !== 'paused') return;
+    scene.current?.resume();
+    setScreen('playing');
+  }, [screen]);
+
   useEffect(() => {
     const onEscape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
       if (dialog) {
         setDialog(null);
-      } else if (screen === 'playing' || screen === 'over') {
+      } else if (screen === 'playing') {
+        pauseGame();
+      } else if (screen === 'paused') {
+        resumeGame();
+      } else if (screen === 'over') {
         void quitToMenu();
       } else if (screen === 'menu') {
         setDialog({
@@ -232,7 +282,7 @@ export function App() {
     };
     window.addEventListener('keydown', onEscape);
     return () => window.removeEventListener('keydown', onEscape);
-  }, [dialog, quitToMenu, screen]);
+  }, [dialog, pauseGame, quitToMenu, resumeGame, screen]);
 
   const requestExit = () => setDialog({
     kind: 'exit',
@@ -262,7 +312,7 @@ export function App() {
         </div>
       )}
 
-      <header className={`brand ${screen === 'playing' || screen === 'starting' ? 'brand-hidden' : ''}`}>
+      <header className={`brand ${screen === 'playing' || screen === 'starting' || screen === 'paused' ? 'brand-hidden' : ''}`}>
         <div className="brand-mark">B</div>
         <div className="brand-copy">
           <p>SMASH YOUR WAY THROUGH</p>
@@ -336,7 +386,7 @@ export function App() {
         </main>
       )}
 
-      {(screen === 'playing' || screen === 'starting') && (
+      {(screen === 'playing' || screen === 'starting' || screen === 'paused') && (
         <section className="game-hud" aria-label="Game status">
           <div className="hud-stat"><span className="hud-label">LEVEL</span><strong>{level} / 5</strong></div>
           <div className="hud-stat"><span className="hud-label">SCORE</span><strong>{String(score).padStart(5, '0')}</strong></div>
@@ -347,6 +397,27 @@ export function App() {
 
       {screen === 'playing' && ballReady && (
         <div className="launch-hint" role="status">PRESS ANY KEY OR TAP TO LAUNCH</div>
+      )}
+      {screen === 'playing' && (
+        <div className="game-shortcut-hint" aria-hidden="true">ESC <span>TO PAUSE</span></div>
+      )}
+
+      {screen === 'paused' && !dialog && (
+        <div className="pause-backdrop">
+          <section className="dialog-card pause-card" role="dialog" aria-modal="true" aria-labelledby="pause-title">
+            <p className="dialog-kicker">TAKE YOUR TIME</p>
+            <h2 id="pause-title">Game paused</h2>
+            <p className="dialog-message">You’re on level {level}. Press Esc or select Resume to continue.</p>
+            <div className="pause-actions">
+              <button className="dialog-button dialog-primary" onClick={resumeGame}>Resume game</button>
+              <button className="dialog-button" onClick={() => {
+                setShowHowToPlay(false);
+                setDialog({ kind: 'options', title: 'Options', message: '' });
+              }}>Sound &amp; options</button>
+              <button className="dialog-button" onClick={() => void quitToMenu()}>Quit to menu</button>
+            </div>
+          </section>
+        </div>
       )}
 
       {dialog && (
@@ -360,11 +431,34 @@ export function App() {
             {dialog.score !== undefined && <div className="dialog-score">{dialog.score.toLocaleString()} points</div>}
             {dialog.kind === 'options' && (
               <div className="options-body">
+                <section className="sound-settings" aria-label="Sound settings">
+                  <div className="sound-setting-heading">
+                    <label htmlFor="sound-volume">Sound effects</label>
+                    <span>{soundSettings.muted ? 'Muted' : `${Math.round(soundSettings.volume * 100)}%`}</span>
+                  </div>
+                  <input
+                    id="sound-volume"
+                    type="range"
+                    min="0"
+                    max="1"
+                    step="0.01"
+                    value={soundSettings.volume}
+                    aria-label="Sound effect volume"
+                    onChange={event => setSoundSettings(settings => ({ ...settings, volume: Number(event.target.value) }))}
+                  />
+                  <button
+                    className="mute-button"
+                    aria-pressed={soundSettings.muted}
+                    onClick={() => setSoundSettings(settings => ({ ...settings, muted: !settings.muted }))}
+                  >
+                    {soundSettings.muted ? 'Unmute sounds' : 'Mute sounds'}
+                  </button>
+                </section>
                 <button className="option-toggle" aria-expanded={showHowToPlay} onClick={() => setShowHowToPlay(value => !value)}>
                   <span><span className="option-icon">⌨</span> How to play</span>
                   <span className={`option-chevron ${showHowToPlay ? 'expanded' : ''}`}>⌄</span>
                 </button>
-                {showHowToPlay && <p className="option-help">At the start of each life, press any key or tap to launch the ball. Move the paddle with your mouse, touch, or left and right arrow keys. Clear five increasingly tough walls and catch falling gems for power-ups.</p>}
+                {showHowToPlay && <p className="option-help">Press any key or tap to launch after a life is ready. Move the paddle with your mouse, touch, or left and right arrow keys. Press Escape to pause or resume. Clear five increasingly tough walls and catch falling gems for power-ups.</p>}
                 <section className="leaderboard options-leaderboard" aria-label="Top scores">
                   <div className="leaderboard-heading"><span>TOP SCORE</span><span>LOCAL ARCADE</span></div>
                   <ol>

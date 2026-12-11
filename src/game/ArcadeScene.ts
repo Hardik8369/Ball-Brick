@@ -1,5 +1,6 @@
 ﻿import * as THREE from 'three';
 import type { SessionResult } from '../types';
+import type { SoundEffectName } from './SoundEffects';
 
 const COLUMNS = 7;
 const BRICK_COLORS = [0xff7c59, 0xffa350, 0xffd36d, 0x80d6c2, 0x83a9ff];
@@ -23,6 +24,7 @@ export interface ArcadeCallbacks {
   onLevelChange: (level: number) => void;
   onPowerUp: (message: string) => void;
   onBallReady: (ready: boolean) => void;
+  onSound: (name: SoundEffectName) => void;
   onGameOver: (result: SessionResult) => void;
 }
 
@@ -43,6 +45,7 @@ export class ArcadeScene {
   private level = 1;
   private wideUntil = 0;
   private slowUntil = 0;
+  private pausedAt = 0;
   private velocityX = 0;
   private velocityY = 0;
   private paddleTargetX = 0;
@@ -92,6 +95,7 @@ export class ArcadeScene {
     this.level = 1;
     this.wideUntil = 0;
     this.slowUntil = 0;
+    this.pausedAt = 0;
     this.paddle!.scale.x = 1;
     this.createBricks();
     this.playing = true;
@@ -105,10 +109,28 @@ export class ArcadeScene {
 
   hide(): void {
     this.playing = false;
+    this.pausedAt = 0;
     if (this.ball) this.ball.visible = false;
     if (this.paddle) this.paddle.visible = false;
     this.bricks.forEach(brick => { brick.visible = false; });
     this.powerUps.forEach(powerUp => { powerUp.mesh.visible = false; });
+  }
+
+  pause(): void {
+    if (!this.playing) return;
+    this.playing = false;
+    this.pausedAt = performance.now();
+  }
+
+  resume(): void {
+    if (!this.ball || !this.paddle) return;
+    if (this.pausedAt) {
+      const pausedDuration = performance.now() - this.pausedAt;
+      if (this.wideUntil) this.wideUntil += pausedDuration;
+      if (this.slowUntil) this.slowUntil += pausedDuration;
+      this.pausedAt = 0;
+    }
+    this.playing = true;
   }
 
   dispose(): void {
@@ -277,6 +299,7 @@ export class ArcadeScene {
     this.velocityY = Math.sqrt(speed * speed - (speed * 0.48) ** 2) * slowFactor;
     this.ballInFlight = true;
     this.callbacks.onBallReady(false);
+    this.callbacks.onSound('launch');
   }
 
   private step(delta: number, timestamp: number): void {
@@ -314,6 +337,7 @@ export class ArcadeScene {
       this.velocityX = Math.sin(angle) * speed;
       this.velocityY = Math.cos(angle) * speed;
       this.ball.position.y = paddleTop + radius;
+      this.callbacks.onSound('paddle');
     }
 
     this.hitBrick(radius);
@@ -321,6 +345,7 @@ export class ArcadeScene {
     if (this.ball.position.y < -this.viewHeight / 2 - 0.25) {
       this.lives -= 1;
       this.callbacks.onLivesChange(this.lives);
+      this.callbacks.onSound('lifeLost');
       if (this.lives <= 0) {
         this.finish('lost');
       } else {
@@ -345,6 +370,7 @@ export class ArcadeScene {
       this.velocityY = -this.velocityY;
       this.score += 100;
       this.callbacks.onScoreChange(this.score);
+      this.callbacks.onSound('brick');
       if (Math.random() < 0.2) this.dropPowerUp(brick.position.x, brick.position.y);
       if (this.bricks.length === 0) this.nextLevel();
       return;
@@ -392,6 +418,7 @@ export class ArcadeScene {
 
   private activatePowerUp(kind: PowerUpKind, timestamp: number): void {
     if (!this.paddle) return;
+    this.callbacks.onSound('powerup');
     if (kind === 'wide') {
       this.paddle.scale.x = 1.5;
       this.wideUntil = timestamp + 10_000;
@@ -435,6 +462,7 @@ export class ArcadeScene {
     }
     this.level += 1;
     this.callbacks.onLevelChange(this.level);
+    this.callbacks.onSound('level');
     this.removeBricks();
     this.createBricks();
     const slowFactor = this.slowUntil ? SLOW_FACTOR : 1;

@@ -35,7 +35,9 @@ Open [http://localhost:3000](http://localhost:3000). The API saves completed sco
 ## Controls
 
 - Move the paddle with the mouse, touch, or left/right arrow keys (A / D also work).
-- Use **Quit to menu** or press Escape to end the current session and return to the main menu.
+- Press any key or tap to launch the ball at the start of a life.
+- Press Escape to pause or resume. Use **Quit to menu** to end the session.
+- Adjust or mute synthesized sound effects in **Options**; the preference is saved on this device.
 - Browsers generally prevent pages from closing tabs they did not open, so **Exit game** explains that you may need to close the tab yourself.
 
 ## API routes
