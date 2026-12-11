@@ -122,7 +122,7 @@ async function handleApi(request: IncomingMessage, response: ServerResponse, url
     return;
   }
   if (request.method === 'GET' && pathname === '/api/scores') {
-    sendJson(response, 200, { scores: highScores.slice(0, 10) });
+    sendJson(response, 200, { scores: highScores.slice(0, 1) });
     return;
   }
   if (request.method === 'POST' && pathname === '/api/sessions') {

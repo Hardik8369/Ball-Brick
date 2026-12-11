@@ -1,10 +1,19 @@
-﻿import { useCallback, useEffect, useRef, useState } from 'react';
+﻿import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { createSession, finishSession, getHighScores, updateSessionScore } from './api';
-import type { GameScreen, HighScore, SessionResult } from './types';
+import type { GameScreen, HighScore, PlayerProfile, SessionResult } from './types';
 import type { ArcadeScene } from './game/ArcadeScene';
 
+const PROFILE_STORAGE_KEY = 'ball-brick.player-profile.v1';
+
+function isPlayerProfile(value: unknown): value is PlayerProfile {
+  if (typeof value !== 'object' || value === null) return false;
+  const candidate = value as Partial<PlayerProfile>;
+  return typeof candidate.name === 'string' && candidate.name.trim().length > 0 &&
+    typeof candidate.age === 'number' && Number.isInteger(candidate.age) && candidate.age >= 1 && candidate.age <= 120;
+}
+
 interface DialogState {
-  kind: 'help' | 'exit' | 'result';
+  kind: 'options' | 'exit' | 'result';
   title: string;
   message: string;
   score?: number;
@@ -18,11 +27,17 @@ export function App() {
   const currentScore = useRef(0);
   const scoreQueue = useRef<Promise<void>>(Promise.resolve());
   const [screen, setScreen] = useState<GameScreen>('loading');
+  const [profile, setProfile] = useState<PlayerProfile | null>(null);
+  const [profileName, setProfileName] = useState('');
+  const [profileAge, setProfileAge] = useState('');
   const [score, setScore] = useState(0);
   const [lives, setLives] = useState(3);
+  const [level, setLevel] = useState(1);
+  const [ballReady, setBallReady] = useState(false);
   const [scores, setScores] = useState<HighScore[]>([]);
   const [scoresUnavailable, setScoresUnavailable] = useState(false);
   const [dialog, setDialog] = useState<DialogState | null>(null);
+  const [showHowToPlay, setShowHowToPlay] = useState(false);
   const [toast, setToast] = useState('');
 
   const notify = useCallback((message: string) => setToast(message), []);
@@ -30,7 +45,7 @@ export function App() {
   const refreshScores = useCallback(async () => {
     try {
       const response = await getHighScores();
-      setScores(response.scores.slice(0, 3));
+      setScores(response.scores.slice(0, 1));
       setScoresUnavailable(false);
     } catch {
       setScoresUnavailable(true);
@@ -76,7 +91,24 @@ export function App() {
   }, [closeSession]);
 
   useEffect(() => {
-    const loadingTimer = window.setTimeout(() => setScreen('menu'), 550);
+    const loadingTimer = window.setTimeout(() => {
+      try {
+        const savedProfile = localStorage.getItem(PROFILE_STORAGE_KEY);
+        if (savedProfile) {
+          const parsed: unknown = JSON.parse(savedProfile);
+          if (isPlayerProfile(parsed)) {
+            setProfile(parsed);
+            setProfileName(parsed.name);
+            setProfileAge(String(parsed.age));
+            setScreen('menu');
+            return;
+          }
+        }
+      } catch {
+        // Continue with an in-memory profile when browser storage is unavailable.
+      }
+      setScreen('profile');
+    }, 1500);
     return () => window.clearTimeout(loadingTimer);
   }, []);
 
@@ -97,6 +129,10 @@ export function App() {
 
   const startGame = useCallback(async () => {
     if (screen === 'playing' || screen === 'starting') return;
+    if (!profile) {
+      setScreen('profile');
+      return;
+    }
     setDialog(null);
     setScreen('starting');
     try {
@@ -105,26 +141,67 @@ export function App() {
         scene.current = new Scene(sceneHost.current, {
           onScoreChange,
           onLivesChange: setLives,
+          onLevelChange: setLevel,
+          onPowerUp: notify,
+          onBallReady: setBallReady,
           onGameOver: result => { void onGameOver(result); },
         });
       }
-      const session = await createSession('Player');
+      const session = await createSession(profile.name);
       sessionId.current = session.id;
       scoreQueue.current = Promise.resolve();
       currentScore.current = 0;
       setScore(0);
       setLives(3);
+      setLevel(1);
+      setBallReady(false);
       scene.current?.start();
       setScreen('playing');
     } catch (error) {
       setScreen('menu');
       notify(`Could not start a game. Start the local server first. ${error instanceof Error ? error.message : ''}`);
     }
-  }, [notify, onGameOver, onScoreChange, screen]);
+  }, [notify, onGameOver, onScoreChange, profile, screen]);
+
+  const saveProfile = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const name = profileName.trim().slice(0, 20);
+    const age = Number(profileAge);
+    if (!name) {
+      notify('Enter a player name to continue.');
+      return;
+    }
+    if (!Number.isInteger(age) || age < 1 || age > 120) {
+      notify('Enter an age from 1 to 120.');
+      return;
+    }
+
+    const nextProfile: PlayerProfile = { name, age };
+    setProfile(nextProfile);
+    setProfileName(name);
+    setProfileAge(String(age));
+    try {
+      localStorage.setItem(PROFILE_STORAGE_KEY, JSON.stringify(nextProfile));
+    } catch {
+      notify('Profile saved for this visit. Browser storage is unavailable.');
+    }
+    setDialog(null);
+    setScreen('menu');
+  };
+
+  const editProfile = () => {
+    if (profile) {
+      setProfileName(profile.name);
+      setProfileAge(String(profile.age));
+    }
+    setDialog(null);
+    setScreen('profile');
+  };
 
   const quitToMenu = useCallback(async () => {
     if (screen === 'playing') {
       scene.current?.hide();
+      setBallReady(false);
       setScreen('menu');
       await closeSession('abandoned');
       notify('Session saved. Back at the main menu.');
@@ -132,6 +209,7 @@ export function App() {
     }
     if (screen === 'over') {
       scene.current?.hide();
+      setBallReady(false);
       setDialog(null);
       setScreen('menu');
     }
@@ -192,9 +270,50 @@ export function App() {
         </div>
       </header>
 
+      {screen === 'profile' && (
+        <main className="profile-card">
+          <div className="profile-mark" aria-hidden="true">✦</div>
+          <p className="eyebrow-text">PLAYER PROFILE</p>
+          <h2>{profile ? 'Update your details' : 'Welcome to the arcade'}</h2>
+          <p className="profile-description">Choose the name that will appear beside your top score.</p>
+          <form className="profile-form" onSubmit={saveProfile}>
+            <label htmlFor="player-name">Player name</label>
+            <input
+              id="player-name"
+              name="playerName"
+              type="text"
+              value={profileName}
+              onChange={event => setProfileName(event.target.value)}
+              maxLength={20}
+              autoComplete="nickname"
+              placeholder="What should we call you?"
+              required
+              autoFocus
+            />
+            <label htmlFor="player-age">Age</label>
+            <input
+              id="player-age"
+              name="playerAge"
+              type="number"
+              value={profileAge}
+              onChange={event => setProfileAge(event.target.value)}
+              min={1}
+              max={120}
+              inputMode="numeric"
+              placeholder="Your age"
+              required
+            />
+            <button className="menu-button play-button profile-submit" type="submit">
+              <span>Continue to game</span><span className="button-arrow">↗</span>
+            </button>
+          </form>
+          <p className="profile-note">We’ll remember this on this device so you won’t need to enter it again.</p>
+        </main>
+      )}
+
       {screen === 'menu' && (
         <main className="menu-card">
-          <div className="eyebrow"><span className="status-dot" /> ARCADE MODE</div>
+          <div className="eyebrow"><span className="status-dot" /> WELCOME BACK, {profile?.name.toUpperCase()}</div>
           <h2 className="menu-title">Ready to<br /><span>make a smash?</span></h2>
           <p className="menu-description">Move your paddle, keep the ball in play, and clear every brick.</p>
 
@@ -202,43 +321,32 @@ export function App() {
             <button className="menu-button play-button" onClick={() => void startGame()}>
               <span className="button-icon">▶</span><span>Play game</span><span className="button-arrow">↗</span>
             </button>
-            <button className="menu-button secondary-button" onClick={() => setDialog({
-              kind: 'help',
-              title: 'Keep it bouncing',
-              message: 'Move your paddle with the mouse, touch, or the left and right arrow keys. Break every brick and try to beat the high score.',
-            })}>
-              <span className="button-icon">⚙</span><span>How to play</span>
+            <button className="menu-button secondary-button" onClick={() => {
+              setShowHowToPlay(false);
+              setDialog({ kind: 'options', title: 'Options', message: '' });
+            }}>
+              <span className="button-icon">⚙</span><span>Options</span>
             </button>
             <button className="menu-button secondary-button exit-button" onClick={requestExit}>
               <span className="button-icon">⏻</span><span>Exit game</span>
             </button>
           </div>
 
-          <section className="leaderboard" aria-label="Top scores">
-            <div className="leaderboard-heading"><span>TOP SCORES</span><span>LOCAL ARCADE</span></div>
-            <ol>
-              {scores.length > 0 ? scores.map((entry, index) => (
-                <li key={`${entry.playedAt}-${index}`}>
-                  <span>{String(index + 1).padStart(2, '0')} &nbsp; {entry.name}</span>
-                  <strong>{entry.score.toLocaleString()}</strong>
-                </li>
-              )) : (
-                <li className="leaderboard-empty">
-                  <span>{scoresUnavailable ? 'Start the local server to load scores.' : 'No scores yet. Set the first record!'}</span>
-                </li>
-              )}
-            </ol>
-          </section>
-          <div className="menu-footer"><span>✦</span> Mouse or ← → to move <i /> Esc to exit</div>
+          <div className="menu-footer"><span>✦</span> Open Options for controls and top scores</div>
         </main>
       )}
 
       {(screen === 'playing' || screen === 'starting') && (
         <section className="game-hud" aria-label="Game status">
+          <div className="hud-stat"><span className="hud-label">LEVEL</span><strong>{level} / 5</strong></div>
           <div className="hud-stat"><span className="hud-label">SCORE</span><strong>{String(score).padStart(5, '0')}</strong></div>
-          <div className="hud-stat lives-stat"><span className="hud-label">LIVES</span><strong>{'♥ '.repeat(lives).trim()}{lives < 3 ? ` ${'♡ '.repeat(3 - lives).trim()}` : ''}</strong></div>
+          <div className="hud-stat lives-stat"><span className="hud-label">LIVES</span><strong>{'♥ '.repeat(lives).trim()}{lives < 5 ? ` ${'♡ '.repeat(5 - lives).trim()}` : ''}</strong></div>
           <button className="hud-exit" onClick={() => void quitToMenu()}>← <span>Quit to menu</span></button>
         </section>
+      )}
+
+      {screen === 'playing' && ballReady && (
+        <div className="launch-hint" role="status">PRESS ANY KEY OR TAP TO LAUNCH</div>
       )}
 
       {dialog && (
@@ -246,12 +354,39 @@ export function App() {
           if (event.target === event.currentTarget) setDialog(null);
         }}>
           <section className="dialog-card" role="dialog" aria-modal="true" aria-labelledby="dialog-title">
-            <p className="dialog-kicker">{dialog.kind === 'exit' ? 'SEE YOU NEXT TIME' : dialog.kind === 'help' ? 'HOW TO PLAY' : dialog.result === 'won' ? 'WALL CLEARED' : 'GAME OVER'}</p>
+            <p className="dialog-kicker">{dialog.kind === 'options' ? 'GAME SETTINGS' : dialog.kind === 'exit' ? 'SEE YOU NEXT TIME' : dialog.result === 'won' ? 'WALL CLEARED' : 'GAME OVER'}</p>
             <h2 id="dialog-title">{dialog.title}</h2>
-            <p className="dialog-message">{dialog.message}</p>
+            {dialog.kind !== 'options' && <p className="dialog-message">{dialog.message}</p>}
             {dialog.score !== undefined && <div className="dialog-score">{dialog.score.toLocaleString()} points</div>}
+            {dialog.kind === 'options' && (
+              <div className="options-body">
+                <button className="option-toggle" aria-expanded={showHowToPlay} onClick={() => setShowHowToPlay(value => !value)}>
+                  <span><span className="option-icon">⌨</span> How to play</span>
+                  <span className={`option-chevron ${showHowToPlay ? 'expanded' : ''}`}>⌄</span>
+                </button>
+                {showHowToPlay && <p className="option-help">At the start of each life, press any key or tap to launch the ball. Move the paddle with your mouse, touch, or left and right arrow keys. Clear five increasingly tough walls and catch falling gems for power-ups.</p>}
+                <section className="leaderboard options-leaderboard" aria-label="Top scores">
+                  <div className="leaderboard-heading"><span>TOP SCORE</span><span>LOCAL ARCADE</span></div>
+                  <ol>
+                    {scores.length > 0 ? scores.map((entry, index) => (
+                      <li key={`${entry.playedAt}-${index}`}>
+                        <span>{String(index + 1).padStart(2, '0')} &nbsp; {entry.name}</span>
+                        <strong>{entry.score.toLocaleString()}</strong>
+                      </li>
+                    )) : (
+                      <li className="leaderboard-empty">
+                        <span>{scoresUnavailable ? 'Start the local server to load scores.' : 'No scores yet. Set the first record!'}</span>
+                      </li>
+                    )}
+                  </ol>
+                </section>
+                <button className="change-profile-button" onClick={editProfile}>Change player details</button>
+              </div>
+            )}
             <div className="dialog-actions">
-              {dialog.kind === 'result' ? <>
+              {dialog.kind === 'options' ? (
+                <button className="dialog-button dialog-primary" onClick={() => setDialog(null)}>Done</button>
+              ) : dialog.kind === 'result' ? <>
                 <button className="dialog-button dialog-primary" onClick={() => void startGame()}>Play again</button>
                 <button className="dialog-button" onClick={() => void quitToMenu()}>Main menu</button>
               </> : dialog.kind === 'exit' ? <>
@@ -269,3 +404,4 @@ export function App() {
     </div>
   );
 }
+

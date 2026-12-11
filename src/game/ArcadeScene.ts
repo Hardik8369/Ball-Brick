@@ -2,15 +2,27 @@
 import type { SessionResult } from '../types';
 
 const COLUMNS = 7;
-const ROWS = 5;
 const BRICK_COLORS = [0xff7c59, 0xffa350, 0xffd36d, 0x80d6c2, 0x83a9ff];
 const STARTING_LIVES = 3;
+const MAX_LIVES = 5;
+const FINAL_LEVEL = 5;
+const SLOW_FACTOR = 0.72;
 
 type Brick = THREE.Mesh<THREE.BoxGeometry, THREE.MeshStandardMaterial>;
+type PowerUpKind = 'wide' | 'life' | 'slow';
+type PowerUpMesh = THREE.Mesh<THREE.OctahedronGeometry, THREE.MeshStandardMaterial>;
+
+interface FallingPowerUp {
+  mesh: PowerUpMesh;
+  kind: PowerUpKind;
+}
 
 export interface ArcadeCallbacks {
   onScoreChange: (score: number) => void;
   onLivesChange: (lives: number) => void;
+  onLevelChange: (level: number) => void;
+  onPowerUp: (message: string) => void;
+  onBallReady: (ready: boolean) => void;
   onGameOver: (result: SessionResult) => void;
 }
 
@@ -22,10 +34,15 @@ export class ArcadeScene {
   private ball: THREE.Mesh<THREE.SphereGeometry, THREE.MeshStandardMaterial> | null = null;
   private paddle: THREE.Mesh<THREE.BoxGeometry, THREE.MeshStandardMaterial> | null = null;
   private bricks: Brick[] = [];
+  private powerUps: FallingPowerUp[] = [];
   private running = true;
   private playing = false;
+  private ballInFlight = false;
   private score = 0;
   private lives = STARTING_LIVES;
+  private level = 1;
+  private wideUntil = 0;
+  private slowUntil = 0;
   private velocityX = 0;
   private velocityY = 0;
   private paddleTargetX = 0;
@@ -48,17 +65,18 @@ export class ArcadeScene {
     this.renderer.domElement.setAttribute('aria-hidden', 'true');
     this.host.append(this.renderer.domElement);
 
-    this.scene.add(new THREE.AmbientLight(0xffffff, 1.5));
-    const keyLight = new THREE.PointLight(0xffa36d, 110, 40);
+    this.scene.add(new THREE.AmbientLight(0xffffff, 1.0));
+    const keyLight = new THREE.PointLight(0xffa36d, 60, 40);
     keyLight.position.set(-3, 6, 8);
     this.scene.add(keyLight);
-    const fillLight = new THREE.PointLight(0x7795ff, 65, 35);
+    const fillLight = new THREE.PointLight(0x7795ff, 35, 35);
     fillLight.position.set(5, -3, 7);
     this.scene.add(fillLight);
 
     this.resize();
     window.addEventListener('resize', this.resize);
     window.addEventListener('pointermove', this.onPointerMove);
+    window.addEventListener('pointerdown', this.onPointerDown);
     window.addEventListener('keydown', this.onKeyDown);
     window.addEventListener('keyup', this.onKeyUp);
     window.addEventListener('blur', this.onBlur);
@@ -68,15 +86,21 @@ export class ArcadeScene {
   start(): void {
     this.ensurePaddleAndBall();
     this.removeBricks();
-    this.createBricks();
-    this.playing = true;
+    this.removePowerUps();
     this.score = 0;
     this.lives = STARTING_LIVES;
+    this.level = 1;
+    this.wideUntil = 0;
+    this.slowUntil = 0;
+    this.paddle!.scale.x = 1;
+    this.createBricks();
+    this.playing = true;
     this.paddleTargetX = 0;
     this.paddle!.position.x = 0;
     this.callbacks.onScoreChange(this.score);
     this.callbacks.onLivesChange(this.lives);
-    this.serveBall();
+    this.callbacks.onLevelChange(this.level);
+    this.prepareServe();
   }
 
   hide(): void {
@@ -84,6 +108,7 @@ export class ArcadeScene {
     if (this.ball) this.ball.visible = false;
     if (this.paddle) this.paddle.visible = false;
     this.bricks.forEach(brick => { brick.visible = false; });
+    this.powerUps.forEach(powerUp => { powerUp.mesh.visible = false; });
   }
 
   dispose(): void {
@@ -92,10 +117,12 @@ export class ArcadeScene {
     cancelAnimationFrame(this.animationFrame);
     window.removeEventListener('resize', this.resize);
     window.removeEventListener('pointermove', this.onPointerMove);
+    window.removeEventListener('pointerdown', this.onPointerDown);
     window.removeEventListener('keydown', this.onKeyDown);
     window.removeEventListener('keyup', this.onKeyUp);
     window.removeEventListener('blur', this.onBlur);
     this.removeBricks();
+    this.removePowerUps();
     this.ball?.geometry.dispose();
     this.ball?.material.dispose();
     this.paddle?.geometry.dispose();
@@ -106,12 +133,13 @@ export class ArcadeScene {
 
   private ensurePaddleAndBall(): void {
     if (!this.ball) {
-      const geometry = new THREE.SphereGeometry(0.19, 24, 24);
+      const geometry = new THREE.SphereGeometry(0.18, 24, 24);
       const material = new THREE.MeshStandardMaterial({
-        color: 0xfff0d8,
-        emissive: 0xff7138,
-        emissiveIntensity: 1.4,
-        roughness: 0.28,
+        color: 0x8fb7cb,
+        emissive: 0x000000,
+        emissiveIntensity: 0,
+        roughness: 0.9,
+        metalness: 0,
       });
       this.ball = new THREE.Mesh(geometry, material);
       this.scene.add(this.ball);
@@ -141,7 +169,8 @@ export class ArcadeScene {
     const startX = -wallWidth / 2 + width / 2;
     const startY = Math.min(this.viewHeight / 2 - 1.3, 4.9);
 
-    for (let row = 0; row < ROWS; row += 1) {
+    const rows = Math.min(7, 4 + this.level);
+    for (let row = 0; row < rows; row += 1) {
       for (let column = 0; column < COLUMNS; column += 1) {
         const color = BRICK_COLORS[row % BRICK_COLORS.length];
         const material = new THREE.MeshStandardMaterial({
@@ -169,6 +198,15 @@ export class ArcadeScene {
     this.bricks = [];
   }
 
+  private removePowerUps(): void {
+    for (const powerUp of this.powerUps) {
+      this.scene.remove(powerUp.mesh);
+      powerUp.mesh.geometry.dispose();
+      powerUp.mesh.material.dispose();
+    }
+    this.powerUps = [];
+  }
+
   private resize = (): void => {
     const width = window.innerWidth;
     const height = window.innerHeight;
@@ -179,7 +217,8 @@ export class ArcadeScene {
     this.viewWidth = this.viewHeight * this.camera.aspect;
     if (this.paddle) {
       this.paddle.position.y = -this.viewHeight / 2 + 1.05;
-      this.paddle.position.x = this.clamp(this.paddle.position.x, -this.viewWidth / 2 + 1.1, this.viewWidth / 2 - 1.1);
+      const halfWidth = 0.95 * this.paddle.scale.x + 0.19;
+      this.paddle.position.x = this.clamp(this.paddle.position.x, -this.viewWidth / 2 + halfWidth, this.viewWidth / 2 - halfWidth);
     }
   };
 
@@ -190,6 +229,11 @@ export class ArcadeScene {
   };
 
   private onKeyDown = (event: KeyboardEvent): void => {
+    if (this.playing && !this.ballInFlight && event.key !== 'Escape' && event.key !== 'Shift' && event.key !== 'Control' && event.key !== 'Alt') {
+      this.launchBall();
+      event.preventDefault();
+      return;
+    }
     if (event.key === 'ArrowLeft' || event.key.toLowerCase() === 'a') {
       this.leftPressed = true;
       if (this.playing) event.preventDefault();
@@ -198,6 +242,12 @@ export class ArcadeScene {
       this.rightPressed = true;
       if (this.playing) event.preventDefault();
     }
+  };
+
+  private onPointerDown = (event: PointerEvent): void => {
+    if (!this.playing || this.ballInFlight) return;
+    if (event.target instanceof Element && event.target.closest('button')) return;
+    this.launchBall();
   };
 
   private onKeyUp = (event: KeyboardEvent): void => {
@@ -210,20 +260,39 @@ export class ArcadeScene {
     this.rightPressed = false;
   };
 
-  private serveBall(): void {
+  private prepareServe(): void {
     if (!this.ball || !this.paddle) return;
     this.ball.position.set(this.paddle.position.x, this.paddle.position.y + 0.45, 0.5);
-    this.velocityX = (Math.random() < 0.5 ? -1 : 1) * 0.065;
-    this.velocityY = 0.115;
+    this.velocityX = 0;
+    this.velocityY = 0;
+    this.ballInFlight = false;
+    this.callbacks.onBallReady(true);
   }
 
-  private step(delta: number): void {
+  private launchBall(): void {
+    if (!this.ball || !this.paddle || !this.playing || this.ballInFlight) return;
+    const speed = Math.min(0.18, 0.132 + (this.level - 1) * 0.012);
+    const slowFactor = this.slowUntil ? SLOW_FACTOR : 1;
+    this.velocityX = (Math.random() < 0.5 ? -1 : 1) * speed * 0.48 * slowFactor;
+    this.velocityY = Math.sqrt(speed * speed - (speed * 0.48) ** 2) * slowFactor;
+    this.ballInFlight = true;
+    this.callbacks.onBallReady(false);
+  }
+
+  private step(delta: number, timestamp: number): void {
     if (!this.ball || !this.paddle || !this.playing) return;
-    const maxPaddleX = this.viewWidth / 2 - 1.05;
+    this.updatePowerUps(delta, timestamp);
+    const halfPaddle = 0.95 * this.paddle.scale.x;
+    const maxPaddleX = this.viewWidth / 2 - halfPaddle - 0.19;
     if (this.leftPressed) this.paddleTargetX -= 0.16 * delta;
     if (this.rightPressed) this.paddleTargetX += 0.16 * delta;
     this.paddleTargetX = this.clamp(this.paddleTargetX, -maxPaddleX, maxPaddleX);
     this.paddle.position.x += (this.paddleTargetX - this.paddle.position.x) * Math.min(1, 0.38 * delta);
+
+    if (!this.ballInFlight) {
+      this.ball.position.set(this.paddle.position.x, this.paddle.position.y + 0.45, 0.5);
+      return;
+    }
 
     this.ball.position.x += this.velocityX * delta;
     this.ball.position.y += this.velocityY * delta;
@@ -238,8 +307,8 @@ export class ArcadeScene {
     const paddleTop = this.paddle.position.y + 0.22;
     if (this.velocityY < 0 && this.ball.position.y - radius <= paddleTop &&
       this.ball.position.y > this.paddle.position.y - 0.2 &&
-      Math.abs(this.ball.position.x - this.paddle.position.x) < 1.08) {
-      const hitOffset = this.clamp((this.ball.position.x - this.paddle.position.x) / 0.95, -1, 1);
+      Math.abs(this.ball.position.x - this.paddle.position.x) < halfPaddle + radius) {
+      const hitOffset = this.clamp((this.ball.position.x - this.paddle.position.x) / halfPaddle, -1, 1);
       const speed = Math.min(0.18, Math.hypot(this.velocityX, this.velocityY) + 0.003);
       const angle = hitOffset * 0.9;
       this.velocityX = Math.sin(angle) * speed;
@@ -248,13 +317,14 @@ export class ArcadeScene {
     }
 
     this.hitBrick(radius);
+    if (!this.playing) return;
     if (this.ball.position.y < -this.viewHeight / 2 - 0.25) {
       this.lives -= 1;
       this.callbacks.onLivesChange(this.lives);
       if (this.lives <= 0) {
         this.finish('lost');
       } else {
-        this.serveBall();
+        this.prepareServe();
       }
     }
   }
@@ -275,9 +345,104 @@ export class ArcadeScene {
       this.velocityY = -this.velocityY;
       this.score += 100;
       this.callbacks.onScoreChange(this.score);
-      if (this.bricks.length === 0) this.finish('won');
+      if (Math.random() < 0.2) this.dropPowerUp(brick.position.x, brick.position.y);
+      if (this.bricks.length === 0) this.nextLevel();
       return;
     }
+  }
+
+  private dropPowerUp(x: number, y: number): void {
+    const kinds: PowerUpKind[] = ['wide', 'life', 'slow'];
+    const kind = kinds[Math.floor(Math.random() * kinds.length)];
+    const color = kind === 'wide' ? 0x76d9c8 : kind === 'life' ? 0xff718a : 0x85a8ff;
+    const material = new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: 0.7, roughness: 0.32 });
+    const mesh = new THREE.Mesh(new THREE.OctahedronGeometry(0.23), material);
+    mesh.position.set(x, y, 0.45);
+    this.scene.add(mesh);
+    this.powerUps.push({ mesh, kind });
+  }
+
+  private updatePowerUps(delta: number, timestamp: number): void {
+    if (!this.paddle) return;
+    if (this.wideUntil && timestamp >= this.wideUntil) {
+      this.paddle.scale.x = 1;
+      this.wideUntil = 0;
+    }
+    if (this.slowUntil && timestamp >= this.slowUntil) {
+      this.velocityX /= SLOW_FACTOR;
+      this.velocityY /= SLOW_FACTOR;
+      this.slowUntil = 0;
+    }
+
+    for (let index = this.powerUps.length - 1; index >= 0; index -= 1) {
+      const powerUp = this.powerUps[index];
+      powerUp.mesh.position.y -= 0.055 * delta;
+      powerUp.mesh.rotation.x += 0.035 * delta;
+      powerUp.mesh.rotation.y += 0.06 * delta;
+      const caught = powerUp.mesh.position.y <= this.paddle.position.y + 0.32 &&
+        Math.abs(powerUp.mesh.position.x - this.paddle.position.x) < 0.95 * this.paddle.scale.x + 0.27;
+      if (caught) {
+        this.activatePowerUp(powerUp.kind, timestamp);
+        this.removePowerUp(index);
+      } else if (powerUp.mesh.position.y < -this.viewHeight / 2 - 0.3) {
+        this.removePowerUp(index);
+      }
+    }
+  }
+
+  private activatePowerUp(kind: PowerUpKind, timestamp: number): void {
+    if (!this.paddle) return;
+    if (kind === 'wide') {
+      this.paddle.scale.x = 1.5;
+      this.wideUntil = timestamp + 10_000;
+      this.callbacks.onPowerUp('Wide paddle! It lasts 10 seconds.');
+      return;
+    }
+    if (kind === 'life') {
+      if (this.lives < MAX_LIVES) {
+        this.lives += 1;
+        this.callbacks.onLivesChange(this.lives);
+        this.callbacks.onPowerUp('Extra life collected!');
+      } else {
+        this.score += 250;
+        this.callbacks.onScoreChange(this.score);
+        this.callbacks.onPowerUp('Life bonus: +250 points!');
+      }
+      return;
+    }
+    if (!this.slowUntil) {
+      this.velocityX *= SLOW_FACTOR;
+      this.velocityY *= SLOW_FACTOR;
+    }
+    this.slowUntil = timestamp + 8_000;
+    this.callbacks.onPowerUp('Slow ball! It lasts 8 seconds.');
+  }
+
+  private removePowerUp(index: number): void {
+    const [powerUp] = this.powerUps.splice(index, 1);
+    if (!powerUp) return;
+    this.scene.remove(powerUp.mesh);
+    powerUp.mesh.geometry.dispose();
+    powerUp.mesh.material.dispose();
+  }
+
+  private nextLevel(): void {
+    this.score += 500;
+    this.callbacks.onScoreChange(this.score);
+    if (this.level >= FINAL_LEVEL) {
+      this.finish('won');
+      return;
+    }
+    this.level += 1;
+    this.callbacks.onLevelChange(this.level);
+    this.removeBricks();
+    this.createBricks();
+    const slowFactor = this.slowUntil ? SLOW_FACTOR : 1;
+    const speed = Math.min(0.18, Math.hypot(this.velocityX, this.velocityY) / slowFactor + 0.012);
+    const direction = this.velocityX < 0 ? -1 : 1;
+    this.velocityX = direction * speed * 0.48 * slowFactor;
+    this.velocityY = Math.sqrt(speed * speed - (speed * 0.48) ** 2) * slowFactor;
+    this.callbacks.onPowerUp(`Level ${this.level}! Brick wall refreshed.`);
   }
 
   private finish(result: SessionResult): void {
@@ -291,7 +456,7 @@ export class ArcadeScene {
     this.animationFrame = requestAnimationFrame(this.animate);
     const delta = this.lastFrameTime ? Math.min(2, (timestamp - this.lastFrameTime) / 16.67) : 1;
     this.lastFrameTime = timestamp;
-    if (this.playing) this.step(delta);
+    if (this.playing) this.step(delta, timestamp);
     this.renderer.render(this.scene, this.camera);
   };
 

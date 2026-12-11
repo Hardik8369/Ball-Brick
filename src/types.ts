@@ -14,4 +14,9 @@ export interface GameSession {
   startedAt: string;
 }
 
-export type GameScreen = 'loading' | 'menu' | 'starting' | 'playing' | 'over';
+export type GameScreen = 'loading' | 'profile' | 'menu' | 'starting' | 'playing' | 'over';
+
+export interface PlayerProfile {
+  name: string;
+  age: number;
+}

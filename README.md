@@ -41,7 +41,11 @@ Open [http://localhost:3000](http://localhost:3000). The API saves completed sco
 ## API routes
 
 - `GET /api/health` — server status.
-- `GET /api/scores` — the ten highest scores.
+- `GET /api/scores` — the current top score.
 - `POST /api/sessions` — start a game session.
 - `PATCH /api/sessions/:id/score` — update the active session score.
 - `POST /api/sessions/:id/finish` — finish a session and record its score.
+
+## Levels and power-ups
+
+The campaign has five levels. Each cleared wall advances the level and increases the challenge. Bricks can drop gems that widen the paddle, add a life, or slow the ball for a short time.
