@@ -9,6 +9,13 @@ const MAX_LIVES = 5;
 const FINAL_LEVEL = 5;
 const SLOW_FACTOR = 0.72;
 
+export type Difficulty = 'casual' | 'standard' | 'expert';
+const DIFFICULTY_SETTINGS: Record<Difficulty, { lives: number; paddleScale: number; speed: number; speedPerLevel: number; extraRows: number; bossHealth: number }> = {
+  casual: { lives: 4, paddleScale: 1.12, speed: 0.112, speedPerLevel: 0.01, extraRows: -1, bossHealth: 6 },
+  standard: { lives: 3, paddleScale: 1, speed: 0.132, speedPerLevel: 0.012, extraRows: 0, bossHealth: 8 },
+  expert: { lives: 2, paddleScale: 0.9, speed: 0.15, speedPerLevel: 0.014, extraRows: 1, bossHealth: 10 },
+};
+
 type Brick = THREE.Mesh<THREE.BoxGeometry, THREE.MeshStandardMaterial>;
 type PowerUpKind = 'wide' | 'life' | 'slow';
 type PowerUpMesh = THREE.Mesh<THREE.OctahedronGeometry, THREE.MeshStandardMaterial>;
@@ -23,8 +30,10 @@ export interface ArcadeCallbacks {
   onLivesChange: (lives: number) => void;
   onLevelChange: (level: number) => void;
   onPowerUp: (message: string) => void;
+  onPowerUpCollected: () => void;
   onBallReady: (ready: boolean) => void;
   onSound: (name: SoundEffectName) => void;
+  onBossHealthChange: (current: number, maximum: number) => void;
   onGameOver: (result: SessionResult) => void;
 }
 
@@ -43,6 +52,7 @@ export class ArcadeScene {
   private score = 0;
   private lives = STARTING_LIVES;
   private level = 1;
+  private difficulty: Difficulty = 'standard';
   private wideUntil = 0;
   private slowUntil = 0;
   private pausedAt = 0;
@@ -86,17 +96,19 @@ export class ArcadeScene {
     this.animationFrame = requestAnimationFrame(this.animate);
   }
 
-  start(): void {
+  start(difficulty: Difficulty = 'standard'): void {
     this.ensurePaddleAndBall();
     this.removeBricks();
     this.removePowerUps();
     this.score = 0;
-    this.lives = STARTING_LIVES;
+    this.difficulty = difficulty;
+    const settings = DIFFICULTY_SETTINGS[difficulty];
+    this.lives = settings.lives;
     this.level = 1;
     this.wideUntil = 0;
     this.slowUntil = 0;
     this.pausedAt = 0;
-    this.paddle!.scale.x = 1;
+    this.paddle!.scale.x = settings.paddleScale;
     this.createBricks();
     this.playing = true;
     this.paddleTargetX = 0;
@@ -104,6 +116,7 @@ export class ArcadeScene {
     this.callbacks.onScoreChange(this.score);
     this.callbacks.onLivesChange(this.lives);
     this.callbacks.onLevelChange(this.level);
+    this.callbacks.onBossHealthChange(0, 0);
     this.prepareServe();
   }
 
@@ -119,6 +132,8 @@ export class ArcadeScene {
   pause(): void {
     if (!this.playing) return;
     this.playing = false;
+    this.leftPressed = false;
+    this.rightPressed = false;
     this.pausedAt = performance.now();
   }
 
@@ -191,7 +206,7 @@ export class ArcadeScene {
     const startX = -wallWidth / 2 + width / 2;
     const startY = Math.min(this.viewHeight / 2 - 1.3, 4.9);
 
-    const rows = Math.min(7, 4 + this.level);
+    const rows = Math.max(3, Math.min(7, 4 + this.level + DIFFICULTY_SETTINGS[this.difficulty].extraRows));
     for (let row = 0; row < rows; row += 1) {
       for (let column = 0; column < COLUMNS; column += 1) {
         const color = BRICK_COLORS[row % BRICK_COLORS.length];
@@ -205,9 +220,40 @@ export class ArcadeScene {
         brick.position.set(startX + column * (width + gapX), startY - row * (height + gapY), 0);
         brick.userData.width = width;
         brick.userData.height = height;
+        const isArmored = this.difficulty === 'expert' && (row * COLUMNS + column) % 5 === 0;
+        brick.userData.health = isArmored ? 2 : 1;
+        brick.userData.maxHealth = isArmored ? 2 : 1;
+        if (isArmored) {
+          material.color.set(0x9c83df);
+          material.emissive.set(0x38285d);
+          brick.userData.isArmored = true;
+        }
         this.scene.add(brick);
         this.bricks.push(brick);
       }
+    }
+
+    if (this.level === FINAL_LEVEL) {
+      const bossHealth = DIFFICULTY_SETTINGS[this.difficulty].bossHealth;
+      const bossColor = 0xb27be8;
+      const material = new THREE.MeshStandardMaterial({
+        color: bossColor,
+        emissive: 0x43205f,
+        emissiveIntensity: 0.45,
+        roughness: 0.38,
+      });
+      const bossBrick = new THREE.Mesh(new THREE.BoxGeometry(2.35, 0.58, 0.4), material);
+      bossBrick.position.set(0, Math.min(startY + 0.82, this.viewHeight / 2 - 0.55), 0.1);
+      bossBrick.userData.width = 2.35;
+      bossBrick.userData.height = 0.58;
+      bossBrick.userData.health = bossHealth;
+      bossBrick.userData.maxHealth = bossHealth;
+      bossBrick.userData.isBoss = true;
+      this.scene.add(bossBrick);
+      this.bricks.push(bossBrick);
+      this.callbacks.onBossHealthChange(bossHealth, bossHealth);
+    } else {
+      this.callbacks.onBossHealthChange(0, 0);
     }
   }
 
@@ -246,9 +292,16 @@ export class ArcadeScene {
 
   private onPointerMove = (event: PointerEvent): void => {
     if (!this.playing) return;
+    if (event.target instanceof Element && event.target.closest('[data-game-control]')) return;
     const normalized = (event.clientX / window.innerWidth) * 2 - 1;
     this.paddleTargetX = normalized * (this.viewWidth / 2);
   };
+
+  setTouchDirection(direction: -1 | 0 | 1): void {
+    if (!this.playing) return;
+    this.leftPressed = direction === -1;
+    this.rightPressed = direction === 1;
+  }
 
   private onKeyDown = (event: KeyboardEvent): void => {
     if (this.playing && !this.ballInFlight && event.key !== 'Escape' && event.key !== 'Shift' && event.key !== 'Control' && event.key !== 'Alt') {
@@ -293,7 +346,8 @@ export class ArcadeScene {
 
   private launchBall(): void {
     if (!this.ball || !this.paddle || !this.playing || this.ballInFlight) return;
-    const speed = Math.min(0.18, 0.132 + (this.level - 1) * 0.012);
+    const settings = DIFFICULTY_SETTINGS[this.difficulty];
+    const speed = Math.min(0.19, settings.speed + (this.level - 1) * settings.speedPerLevel);
     const slowFactor = this.slowUntil ? SLOW_FACTOR : 1;
     this.velocityX = (Math.random() < 0.5 ? -1 : 1) * speed * 0.48 * slowFactor;
     this.velocityY = Math.sqrt(speed * speed - (speed * 0.48) ** 2) * slowFactor;
@@ -363,6 +417,20 @@ export class ArcadeScene {
       const overlapsX = Math.abs(this.ball.position.x - brick.position.x) < width / 2 + radius;
       const overlapsY = Math.abs(this.ball.position.y - brick.position.y) < height / 2 + radius;
       if (!overlapsX || !overlapsY) continue;
+      const health = Number(brick.userData.health ?? 1);
+      if (health > 1) {
+        const nextHealth = health - 1;
+        brick.userData.health = nextHealth;
+        const maxHealth = Number(brick.userData.maxHealth ?? health);
+        const damage = 1 - nextHealth / maxHealth;
+        brick.material.color.setHSL(0.76 - damage * 0.08, 0.55, 0.66 - damage * 0.28);
+        this.velocityY = -this.velocityY;
+        this.score += 50;
+        this.callbacks.onScoreChange(this.score);
+        if (brick.userData.isBoss) this.callbacks.onBossHealthChange(nextHealth, maxHealth);
+        this.callbacks.onSound('brick');
+        return;
+      }
       this.scene.remove(brick);
       brick.geometry.dispose();
       brick.material.dispose();
@@ -371,6 +439,7 @@ export class ArcadeScene {
       this.score += 100;
       this.callbacks.onScoreChange(this.score);
       this.callbacks.onSound('brick');
+      if (brick.userData.isBoss) this.callbacks.onBossHealthChange(0, 0);
       if (Math.random() < 0.2) this.dropPowerUp(brick.position.x, brick.position.y);
       if (this.bricks.length === 0) this.nextLevel();
       return;
@@ -418,6 +487,7 @@ export class ArcadeScene {
 
   private activatePowerUp(kind: PowerUpKind, timestamp: number): void {
     if (!this.paddle) return;
+    this.callbacks.onPowerUpCollected();
     this.callbacks.onSound('powerup');
     if (kind === 'wide') {
       this.paddle.scale.x = 1.5;
@@ -457,6 +527,7 @@ export class ArcadeScene {
     this.score += 500;
     this.callbacks.onScoreChange(this.score);
     if (this.level >= FINAL_LEVEL) {
+      this.callbacks.onBossHealthChange(0, 0);
       this.finish('won');
       return;
     }

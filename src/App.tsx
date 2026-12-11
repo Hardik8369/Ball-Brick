@@ -1,12 +1,23 @@
 ﻿import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { createSession, finishSession, getHighScores, updateSessionScore } from './api';
 import type { GameScreen, HighScore, PlayerProfile, SessionResult } from './types';
-import type { ArcadeScene } from './game/ArcadeScene';
+import type { ArcadeScene, Difficulty } from './game/ArcadeScene';
 import { SoundEffects } from './game/SoundEffects';
 import type { SoundEffectName, SoundSettings } from './game/SoundEffects';
+import { ACHIEVEMENTS, loadAchievements, saveAchievements } from './game/Achievements';
 
 const PROFILE_STORAGE_KEY = 'ball-brick.player-profile.v1';
 const SOUND_STORAGE_KEY = 'ball-brick.sound-settings.v1';
+const DIFFICULTY_STORAGE_KEY = 'ball-brick.difficulty.v1';
+
+function loadDifficulty(): Difficulty {
+  try {
+    const value = localStorage.getItem(DIFFICULTY_STORAGE_KEY);
+    return value === 'casual' || value === 'expert' ? value : 'standard';
+  } catch {
+    return 'standard';
+  }
+}
 
 function loadSoundSettings(): SoundSettings {
   try {
@@ -53,16 +64,31 @@ export function App() {
   const [score, setScore] = useState(0);
   const [lives, setLives] = useState(3);
   const [level, setLevel] = useState(1);
+  const [bossHealth, setBossHealth] = useState({ current: 0, maximum: 0 });
   const [ballReady, setBallReady] = useState(false);
   const [soundSettings, setSoundSettings] = useState<SoundSettings>(loadSoundSettings);
+  const [difficulty, setDifficulty] = useState<Difficulty>(loadDifficulty);
   const [scores, setScores] = useState<HighScore[]>([]);
   const [scoresUnavailable, setScoresUnavailable] = useState(false);
   const [dialog, setDialog] = useState<DialogState | null>(null);
   const [showHowToPlay, setShowHowToPlay] = useState(false);
   const [toast, setToast] = useState('');
+  const [unlockedAchievements, setUnlockedAchievements] = useState<string[]>(loadAchievements);
+  const unlockedAchievementsRef = useRef(unlockedAchievements);
 
   const notify = useCallback((message: string) => setToast(message), []);
   const playSound = useCallback((name: SoundEffectName) => sound.current?.play(name), []);
+
+  const unlockAchievement = useCallback((id: string) => {
+    if (unlockedAchievementsRef.current.includes(id)) return;
+    const achievement = ACHIEVEMENTS.find(item => item.id === id);
+    if (!achievement) return;
+    const next = [...unlockedAchievementsRef.current, id];
+    unlockedAchievementsRef.current = next;
+    setUnlockedAchievements(next);
+    saveAchievements(next);
+    notify(`Achievement unlocked: ${achievement.title}`);
+  }, [notify]);
 
   const refreshScores = useCallback(async () => {
     try {
@@ -91,14 +117,16 @@ export function App() {
   const onScoreChange = useCallback((nextScore: number) => {
     currentScore.current = nextScore;
     setScore(nextScore);
+    if (nextScore >= 100) unlockAchievement('first-break');
     const id = sessionId.current;
     if (!id) return;
     scoreQueue.current = scoreQueue.current
       .then(async () => { await updateSessionScore(id, nextScore); })
       .catch(() => { notify('Score sync failed. The game is still running.'); });
-  }, [notify]);
+  }, [notify, unlockAchievement]);
 
   const onGameOver = useCallback(async (result: SessionResult) => {
+    if (result === 'won') unlockAchievement('campaign-clear');
     setScreen('over');
     await closeSession(result);
     setDialog({
@@ -110,7 +138,7 @@ export function App() {
         ? 'Every brick is down. Your score has been saved to the arcade board.'
         : 'Your session score has been saved to the arcade board.',
     });
-  }, [closeSession]);
+  }, [closeSession, unlockAchievement]);
 
   useEffect(() => {
     const loadingTimer = window.setTimeout(() => {
@@ -158,6 +186,14 @@ export function App() {
     }
   }, [soundSettings]);
 
+  useEffect(() => {
+    try {
+      localStorage.setItem(DIFFICULTY_STORAGE_KEY, difficulty);
+    } catch {
+      // The selected difficulty still applies for this visit.
+    }
+  }, [difficulty]);
+
   const startGame = useCallback(async () => {
     if (screen === 'playing' || screen === 'starting' || screen === 'paused') return;
     if (!profile) {
@@ -174,10 +210,15 @@ export function App() {
         scene.current = new Scene(sceneHost.current, {
           onScoreChange,
           onLivesChange: setLives,
-          onLevelChange: setLevel,
+          onLevelChange: nextLevel => {
+            setLevel(nextLevel);
+            if (nextLevel >= 3) unlockAchievement('level-three');
+          },
           onPowerUp: notify,
+          onPowerUpCollected: () => unlockAchievement('power-hunter'),
           onBallReady: setBallReady,
           onSound: playSound,
+          onBossHealthChange: (current, maximum) => setBossHealth({ current, maximum }),
           onGameOver: result => { void onGameOver(result); },
         });
       }
@@ -186,16 +227,16 @@ export function App() {
       scoreQueue.current = Promise.resolve();
       currentScore.current = 0;
       setScore(0);
-      setLives(3);
+      setLives(difficulty === 'casual' ? 4 : difficulty === 'expert' ? 2 : 3);
       setLevel(1);
       setBallReady(false);
-      scene.current?.start();
+      scene.current?.start(difficulty);
       setScreen('playing');
     } catch (error) {
       setScreen('menu');
       notify(`Could not start a game. Start the local server first. ${error instanceof Error ? error.message : ''}`);
     }
-  }, [notify, onGameOver, onScoreChange, playSound, profile, screen, soundSettings]);
+  }, [difficulty, notify, onGameOver, onScoreChange, playSound, profile, screen, soundSettings, unlockAchievement]);
 
   const saveProfile = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -297,7 +338,7 @@ export function App() {
   };
 
   return (
-    <div className="app-shell">
+    <div className={`app-shell ${screen === 'menu' ? 'home-background' : ''}`}>
       <div className="scene-layer" ref={sceneHost} aria-hidden="true" />
       <div className="ambient-glow" aria-hidden="true" />
 
@@ -366,6 +407,7 @@ export function App() {
           <div className="eyebrow"><span className="status-dot" /> WELCOME BACK, {profile?.name.toUpperCase()}</div>
           <h2 className="menu-title">Ready to<br /><span>make a smash?</span></h2>
           <p className="menu-description">Move your paddle, keep the ball in play, and clear every brick.</p>
+          <p className="difficulty-summary">CURRENT MODE <strong>{difficulty}</strong> <button onClick={() => setDialog({ kind: 'options', title: 'Options', message: '' })}>Change</button></p>
 
           <div className="menu-actions">
             <button className="menu-button play-button" onClick={() => void startGame()}>
@@ -391,8 +433,16 @@ export function App() {
           <div className="hud-stat"><span className="hud-label">LEVEL</span><strong>{level} / 5</strong></div>
           <div className="hud-stat"><span className="hud-label">SCORE</span><strong>{String(score).padStart(5, '0')}</strong></div>
           <div className="hud-stat lives-stat"><span className="hud-label">LIVES</span><strong>{'♥ '.repeat(lives).trim()}{lives < 5 ? ` ${'♡ '.repeat(5 - lives).trim()}` : ''}</strong></div>
-          <button className="hud-exit" onClick={() => void quitToMenu()}>← <span>Quit to menu</span></button>
+          {screen === 'playing' && <button className="hud-pause" aria-label="Pause game" onClick={pauseGame}>Ⅱ <span>Pause</span></button>}
+          <button className="hud-exit" aria-label="Quit to menu" onClick={() => void quitToMenu()}>← <span>Quit to menu</span></button>
         </section>
+      )}
+
+      {bossHealth.maximum > 0 && (screen === 'playing' || screen === 'starting' || screen === 'paused') && (
+        <div className="boss-health" role="status" aria-label={`Boss health ${bossHealth.current} of ${bossHealth.maximum}`}>
+          <div><span>BRICK BOSS</span><strong>{bossHealth.current} / {bossHealth.maximum}</strong></div>
+          <div className="boss-health-track"><span style={{ width: `${Math.max(0, bossHealth.current / bossHealth.maximum) * 100}%` }} /></div>
+        </div>
       )}
 
       {screen === 'playing' && ballReady && (
@@ -400,6 +450,28 @@ export function App() {
       )}
       {screen === 'playing' && (
         <div className="game-shortcut-hint" aria-hidden="true">ESC <span>TO PAUSE</span></div>
+      )}
+      {screen === 'playing' && (
+        <div className="touch-controls" data-game-control role="group" aria-label="Touch paddle controls">
+          <span className="touch-controls-hint">HOLD TO MOVE</span>
+          {([-1, 1] as const).map(direction => (
+            <button
+              className="touch-control-button"
+              key={direction}
+              type="button"
+              aria-label={direction < 0 ? 'Move paddle left' : 'Move paddle right'}
+              data-game-control
+              onPointerDown={event => {
+                event.preventDefault();
+                event.currentTarget.setPointerCapture(event.pointerId);
+                scene.current?.setTouchDirection(direction);
+              }}
+              onPointerUp={() => scene.current?.setTouchDirection(0)}
+              onPointerCancel={() => scene.current?.setTouchDirection(0)}
+              onLostPointerCapture={() => scene.current?.setTouchDirection(0)}
+            >{direction < 0 ? '‹' : '›'}</button>
+          ))}
+        </div>
       )}
 
       {screen === 'paused' && !dialog && (
@@ -454,13 +526,42 @@ export function App() {
                     {soundSettings.muted ? 'Unmute sounds' : 'Mute sounds'}
                   </button>
                 </section>
+                <fieldset className="difficulty-settings">
+                  <legend>Difficulty <small>Applies to your next run</small></legend>
+                  <div className="difficulty-options">
+                    {([
+                      ['casual', 'Casual', '4 lives · wider paddle'],
+                      ['standard', 'Standard', '3 lives · balanced'],
+                      ['expert', 'Expert', '2 lives · armored bricks'],
+                    ] as const).map(([value, title, description]) => (
+                      <label className={difficulty === value ? 'difficulty-choice selected' : 'difficulty-choice'} key={value}>
+                        <input type="radio" name="difficulty" value={value} checked={difficulty === value} onChange={() => setDifficulty(value)} />
+                        <span><strong>{title}</strong><small>{description}</small></span>
+                      </label>
+                    ))}
+                  </div>
+                  <p className="difficulty-note">Expert mode also speeds up the ball and strengthens the final boss.</p>
+                </fieldset>
                 <button className="option-toggle" aria-expanded={showHowToPlay} onClick={() => setShowHowToPlay(value => !value)}>
                   <span><span className="option-icon">⌨</span> How to play</span>
                   <span className={`option-chevron ${showHowToPlay ? 'expanded' : ''}`}>⌄</span>
                 </button>
-                {showHowToPlay && <p className="option-help">Press any key or tap to launch after a life is ready. Move the paddle with your mouse, touch, or left and right arrow keys. Press Escape to pause or resume. Clear five increasingly tough walls and catch falling gems for power-ups.</p>}
+                {showHowToPlay && <p className="option-help">Press any key or tap to launch after a life is ready. Move the paddle with your mouse, drag on touchscreens, use the on-screen arrows, or press the left and right arrow keys. Press Escape or the pause button to pause or resume. Clear five increasingly tough walls and catch falling gems for power-ups.</p>}
+                <section className="achievements-panel" aria-label="Achievements">
+                  <div className="leaderboard-heading"><span>ACHIEVEMENTS</span><span>{unlockedAchievements.length} / {ACHIEVEMENTS.length} UNLOCKED</span></div>
+                  <ul className="achievement-list">
+                    {ACHIEVEMENTS.map(achievement => {
+                      const unlocked = unlockedAchievements.includes(achievement.id);
+                      return <li className={unlocked ? 'achievement-unlocked' : ''} key={achievement.id}>
+                        <span className="achievement-check" aria-hidden="true">{unlocked ? '✓' : '·'}</span>
+                        <span><strong>{achievement.title}</strong><small>{achievement.description}</small></span>
+                        <span className="achievement-state">{unlocked ? 'DONE' : 'LOCKED'}</span>
+                      </li>;
+                    })}
+                  </ul>
+                </section>
                 <section className="leaderboard options-leaderboard" aria-label="Top scores">
-                  <div className="leaderboard-heading"><span>TOP SCORE</span><span>LOCAL ARCADE</span></div>
+                  <div className="leaderboard-heading"><span>TOP SCORE</span><span>SERVER BOARD</span></div>
                   <ol>
                     {scores.length > 0 ? scores.map((entry, index) => (
                       <li key={`${entry.playedAt}-${index}`}>
@@ -473,6 +574,7 @@ export function App() {
                       </li>
                     )}
                   </ol>
+                  <p className="leaderboard-note">Shared with players using this game server.</p>
                 </section>
                 <button className="change-profile-button" onClick={editProfile}>Change player details</button>
               </div>
