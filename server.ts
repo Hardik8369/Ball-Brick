@@ -2,6 +2,7 @@
 import { createReadStream, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import path from 'node:path';
+import { isPossibleScore } from './src/game/rules.js';
 import type { HighScore, SessionResult } from './src/types.js';
 
 interface GameSession {
@@ -10,6 +11,8 @@ interface GameSession {
   score: number;
   state: 'active' | 'finished';
   startedAt: string;
+  /** Monotonic start time, unaffected by system clock changes. */
+  startedAtMs: number;
   finishedAt: string | null;
   result: SessionResult | null;
 }
@@ -91,19 +94,27 @@ function readJson(request: IncomingMessage): Promise<JsonBody> {
     });
     request.on('end', () => {
       if (size === 0) return resolve({});
+      let body: unknown;
       try {
-        resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')) as JsonBody);
+        body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
       } catch {
         const error: ApiError = Object.assign(new Error('Request body must be valid JSON.'), { statusCode: 400 });
         reject(error);
+        return;
       }
+      if (typeof body !== 'object' || body === null || Array.isArray(body)) {
+        const error: ApiError = Object.assign(new Error('Request body must be a JSON object.'), { statusCode: 400 });
+        reject(error);
+        return;
+      }
+      resolve(body);
     });
     request.on('error', reject);
   });
 }
 
-function normalizeScore(value: unknown): number | null {
-  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0 || value > 1_000_000_000) return null;
+function validateScore(value: unknown, session: GameSession): number | null {
+  if (typeof value !== 'number' || !isPossibleScore(value, performance.now() - session.startedAtMs)) return null;
   return value;
 }
 
@@ -135,6 +146,7 @@ async function handleApi(request: IncomingMessage, response: ServerResponse, url
       score: 0,
       state: 'active',
       startedAt: new Date().toISOString(),
+      startedAtMs: performance.now(),
       finishedAt: null,
       result: null,
     };
@@ -162,9 +174,9 @@ async function handleApi(request: IncomingMessage, response: ServerResponse, url
 
   if (request.method === 'PATCH' && scoreMatch) {
     const input = await readJson(request);
-    const nextScore = normalizeScore(input.score);
+    const nextScore = validateScore(input.score, session);
     if (nextScore === null) {
-      sendJson(response, 400, { error: 'Score must be a non-negative whole number.' });
+      sendJson(response, 400, { error: 'This score is not possible for this game session.' });
       return;
     }
     session.score = Math.max(session.score, nextScore);
@@ -174,9 +186,9 @@ async function handleApi(request: IncomingMessage, response: ServerResponse, url
 
   if (request.method === 'POST' && finishMatch) {
     const input = await readJson(request);
-    const finalScore = normalizeScore(input.score);
+    const finalScore = validateScore(input.score, session);
     if (finalScore === null) {
-      sendJson(response, 400, { error: 'Score must be a non-negative whole number.' });
+      sendJson(response, 400, { error: 'This score is not possible for this game session.' });
       return;
     }
     const result: SessionResult = input.result === 'won' || input.result === 'lost' || input.result === 'abandoned'
@@ -215,6 +227,10 @@ function serveStatic(request: IncomingMessage, response: ServerResponse, url: UR
 
   let finalPath = filePath;
   if (!existsSync(finalPath) || !statSync(finalPath).isFile()) {
+    if (path.extname(requestedPath)) {
+      sendJson(response, 404, { error: 'File not found.' });
+      return;
+    }
     finalPath = path.join(STATIC_ROOT, 'index.html');
   }
   if (!existsSync(finalPath)) {

@@ -100,19 +100,23 @@ export function App() {
     }
   }, []);
 
-  const closeSession = useCallback(async (result: SessionResult) => {
+  const closeSession = useCallback(async (result: SessionResult): Promise<boolean> => {
     const id = sessionId.current;
-    if (!id) return;
+    if (!id) return false;
+    // Detach the session before awaiting, so a new game can start while this one is saving.
+    const finalScore = currentScore.current;
+    const pendingScores = scoreQueue.current;
+    sessionId.current = null;
+    let saved = true;
     try {
-      await scoreQueue.current;
-      await finishSession(id, currentScore.current, result);
-    } catch (error) {
-      notify(`Could not save this session: ${error instanceof Error ? error.message : 'Server error'}`);
-    } finally {
-      sessionId.current = null;
+      await pendingScores;
+      await finishSession(id, finalScore, result);
+    } catch {
+      saved = false;
     }
     await refreshScores();
-  }, [notify, refreshScores]);
+    return saved;
+  }, [refreshScores]);
 
   const onScoreChange = useCallback((nextScore: number) => {
     currentScore.current = nextScore;
@@ -127,17 +131,22 @@ export function App() {
 
   const onGameOver = useCallback(async (result: SessionResult) => {
     if (result === 'won') unlockAchievement('campaign-clear');
-    setScreen('over');
-    await closeSession(result);
-    setDialog({
+    const summary = result === 'won' ? 'Every brick is down. ' : '';
+    const savingDialog: DialogState = {
       kind: 'result',
       result,
       score: currentScore.current,
       title: result === 'won' ? 'Beautiful smash!' : 'Good run!',
-      message: result === 'won'
-        ? 'Every brick is down. Your score has been saved to the arcade board.'
-        : 'Your session score has been saved to the arcade board.',
-    });
+      message: `${summary}Saving your score…`,
+    };
+    setScreen('over');
+    setDialog(savingDialog);
+    const saved = await closeSession(result);
+    const message = summary + (saved
+      ? 'Your score has been saved to the arcade board.'
+      : 'Your score could not be saved. Check that the game server is running.');
+    // Leave the dialog alone if the player has already moved on.
+    setDialog(current => current === savingDialog ? { ...savingDialog, message } : current);
   }, [closeSession, unlockAchievement]);
 
   useEffect(() => {
@@ -278,8 +287,8 @@ export function App() {
       scene.current?.hide();
       setBallReady(false);
       setScreen('menu');
-      await closeSession('abandoned');
-      notify('Session saved. Back at the main menu.');
+      const saved = await closeSession('abandoned');
+      notify(saved ? 'Session saved.' : 'Could not save this session. Check that the game server is running.');
       return;
     }
     if (screen === 'over') {
@@ -305,7 +314,7 @@ export function App() {
   useEffect(() => {
     const onEscape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
-      if (dialog) {
+      if (dialog && dialog.kind !== 'result') {
         setDialog(null);
       } else if (screen === 'playing') {
         pauseGame();
@@ -494,7 +503,8 @@ export function App() {
 
       {dialog && (
         <div className="dialog-backdrop" role="presentation" onMouseDown={event => {
-          if (event.target === event.currentTarget) setDialog(null);
+          // The result dialog holds the only buttons on the game-over screen.
+          if (event.target === event.currentTarget && dialog.kind !== 'result') setDialog(null);
         }}>
           <section className="dialog-card" role="dialog" aria-modal="true" aria-labelledby="dialog-title">
             <p className="dialog-kicker">{dialog.kind === 'options' ? 'GAME SETTINGS' : dialog.kind === 'exit' ? 'SEE YOU NEXT TIME' : dialog.result === 'won' ? 'WALL CLEARED' : 'GAME OVER'}</p>
@@ -576,7 +586,7 @@ export function App() {
                   </ol>
                   <p className="leaderboard-note">Shared with players using this game server.</p>
                 </section>
-                <button className="change-profile-button" onClick={editProfile}>Change player details</button>
+                {screen === 'menu' && <button className="change-profile-button" onClick={editProfile}>Change player details</button>}
               </div>
             )}
             <div className="dialog-actions">

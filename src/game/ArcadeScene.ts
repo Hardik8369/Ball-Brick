@@ -1,20 +1,16 @@
 ﻿import * as THREE from 'three';
 import type { SessionResult } from '../types';
 import type { SoundEffectName } from './SoundEffects';
+import { COLUMNS, DIFFICULTY_SETTINGS, FINAL_LEVEL, isArmoredBrick, POINTS, rowsForLevel, type Difficulty } from './rules';
 
-const COLUMNS = 7;
 const BRICK_COLORS = [0xff7c59, 0xffa350, 0xffd36d, 0x80d6c2, 0x83a9ff];
 const STARTING_LIVES = 3;
 const MAX_LIVES = 5;
-const FINAL_LEVEL = 5;
 const SLOW_FACTOR = 0.72;
+const MAX_BALL_SPEED = 0.18;
+const BOSS_HIT_COOLDOWN_MS = 250;
 
-export type Difficulty = 'casual' | 'standard' | 'expert';
-const DIFFICULTY_SETTINGS: Record<Difficulty, { lives: number; paddleScale: number; speed: number; speedPerLevel: number; extraRows: number; bossHealth: number }> = {
-  casual: { lives: 4, paddleScale: 1.12, speed: 0.112, speedPerLevel: 0.01, extraRows: -1, bossHealth: 6 },
-  standard: { lives: 3, paddleScale: 1, speed: 0.132, speedPerLevel: 0.012, extraRows: 0, bossHealth: 8 },
-  expert: { lives: 2, paddleScale: 0.9, speed: 0.15, speedPerLevel: 0.014, extraRows: 1, bossHealth: 10 },
-};
+export type { Difficulty };
 
 type Brick = THREE.Mesh<THREE.BoxGeometry, THREE.MeshStandardMaterial>;
 type PowerUpKind = 'wide' | 'life' | 'slow';
@@ -206,7 +202,7 @@ export class ArcadeScene {
     const startX = -wallWidth / 2 + width / 2;
     const startY = Math.min(this.viewHeight / 2 - 1.3, 4.9);
 
-    const rows = Math.max(3, Math.min(7, 4 + this.level + DIFFICULTY_SETTINGS[this.difficulty].extraRows));
+    const rows = rowsForLevel(this.difficulty, this.level);
     for (let row = 0; row < rows; row += 1) {
       for (let column = 0; column < COLUMNS; column += 1) {
         const color = BRICK_COLORS[row % BRICK_COLORS.length];
@@ -220,7 +216,7 @@ export class ArcadeScene {
         brick.position.set(startX + column * (width + gapX), startY - row * (height + gapY), 0);
         brick.userData.width = width;
         brick.userData.height = height;
-        const isArmored = this.difficulty === 'expert' && (row * COLUMNS + column) % 5 === 0;
+        const isArmored = isArmoredBrick(this.difficulty, row * COLUMNS + column);
         brick.userData.health = isArmored ? 2 : 1;
         brick.userData.maxHealth = isArmored ? 2 : 1;
         if (isArmored) {
@@ -347,7 +343,7 @@ export class ArcadeScene {
   private launchBall(): void {
     if (!this.ball || !this.paddle || !this.playing || this.ballInFlight) return;
     const settings = DIFFICULTY_SETTINGS[this.difficulty];
-    const speed = Math.min(0.19, settings.speed + (this.level - 1) * settings.speedPerLevel);
+    const speed = Math.min(MAX_BALL_SPEED, settings.speed + (this.level - 1) * settings.speedPerLevel);
     const slowFactor = this.slowUntil ? SLOW_FACTOR : 1;
     this.velocityX = (Math.random() < 0.5 ? -1 : 1) * speed * 0.48 * slowFactor;
     this.velocityY = Math.sqrt(speed * speed - (speed * 0.48) ** 2) * slowFactor;
@@ -386,7 +382,9 @@ export class ArcadeScene {
       this.ball.position.y > this.paddle.position.y - 0.2 &&
       Math.abs(this.ball.position.x - this.paddle.position.x) < halfPaddle + radius) {
       const hitOffset = this.clamp((this.ball.position.x - this.paddle.position.x) / halfPaddle, -1, 1);
-      const speed = Math.min(0.18, Math.hypot(this.velocityX, this.velocityY) + 0.003);
+      // Cap the un-slowed speed so the ball is not too fast once a slow power-up expires.
+      const slowFactor = this.slowUntil ? SLOW_FACTOR : 1;
+      const speed = Math.min(MAX_BALL_SPEED, Math.hypot(this.velocityX, this.velocityY) / slowFactor + 0.003) * slowFactor;
       const angle = hitOffset * 0.9;
       this.velocityX = Math.sin(angle) * speed;
       this.velocityY = Math.cos(angle) * speed;
@@ -394,7 +392,7 @@ export class ArcadeScene {
       this.callbacks.onSound('paddle');
     }
 
-    this.hitBrick(radius);
+    this.hitBrick(radius, timestamp);
     if (!this.playing) return;
     if (this.ball.position.y < -this.viewHeight / 2 - 0.25) {
       this.lives -= 1;
@@ -408,7 +406,7 @@ export class ArcadeScene {
     }
   }
 
-  private hitBrick(radius: number): void {
+  private hitBrick(radius: number, timestamp: number): void {
     if (!this.ball) return;
     for (let index = this.bricks.length - 1; index >= 0; index -= 1) {
       const brick = this.bricks[index];
@@ -417,6 +415,12 @@ export class ArcadeScene {
       const overlapsX = Math.abs(this.ball.position.x - brick.position.x) < width / 2 + radius;
       const overlapsY = Math.abs(this.ball.position.y - brick.position.y) < height / 2 + radius;
       if (!overlapsX || !overlapsY) continue;
+      this.bounceOffBrick(brick, radius);
+      if (brick.userData.isBoss) {
+        // A ball rattling between the boss and the ceiling should not drain its health.
+        if (timestamp < Number(brick.userData.nextHitAt ?? 0)) return;
+        brick.userData.nextHitAt = timestamp + BOSS_HIT_COOLDOWN_MS;
+      }
       const health = Number(brick.userData.health ?? 1);
       if (health > 1) {
         const nextHealth = health - 1;
@@ -424,8 +428,7 @@ export class ArcadeScene {
         const maxHealth = Number(brick.userData.maxHealth ?? health);
         const damage = 1 - nextHealth / maxHealth;
         brick.material.color.setHSL(0.76 - damage * 0.08, 0.55, 0.66 - damage * 0.28);
-        this.velocityY = -this.velocityY;
-        this.score += 50;
+        this.score += POINTS.damage;
         this.callbacks.onScoreChange(this.score);
         if (brick.userData.isBoss) this.callbacks.onBossHealthChange(nextHealth, maxHealth);
         this.callbacks.onSound('brick');
@@ -435,14 +438,34 @@ export class ArcadeScene {
       brick.geometry.dispose();
       brick.material.dispose();
       this.bricks.splice(index, 1);
-      this.velocityY = -this.velocityY;
-      this.score += 100;
+      this.score += POINTS.brick;
       this.callbacks.onScoreChange(this.score);
       this.callbacks.onSound('brick');
       if (brick.userData.isBoss) this.callbacks.onBossHealthChange(0, 0);
       if (Math.random() < 0.2) this.dropPowerUp(brick.position.x, brick.position.y);
       if (this.bricks.length === 0) this.nextLevel();
       return;
+    }
+  }
+
+  /** Reflects the ball off the face it entered through and moves it clear of the brick. */
+  private bounceOffBrick(brick: Brick, radius: number): void {
+    if (!this.ball) return;
+    const offsetX = this.ball.position.x - brick.position.x;
+    const offsetY = this.ball.position.y - brick.position.y;
+    const reachX = Number(brick.userData.width) / 2 + radius;
+    const reachY = Number(brick.userData.height) / 2 + radius;
+    // The axis that started overlapping most recently is the one that was hit.
+    const enteredXAgo = offsetX * this.velocityX < 0 ? (reachX - Math.abs(offsetX)) / Math.abs(this.velocityX) : Infinity;
+    const enteredYAgo = offsetY * this.velocityY < 0 ? (reachY - Math.abs(offsetY)) / Math.abs(this.velocityY) : Infinity;
+    if (enteredXAgo < enteredYAgo) {
+      const side = Math.sign(offsetX);
+      this.velocityX = side * Math.abs(this.velocityX);
+      this.ball.position.x = brick.position.x + side * reachX;
+    } else {
+      const side = offsetY < 0 ? -1 : 1;
+      this.velocityY = side * Math.abs(this.velocityY);
+      this.ball.position.y = brick.position.y + side * reachY;
     }
   }
 
@@ -460,7 +483,7 @@ export class ArcadeScene {
   private updatePowerUps(delta: number, timestamp: number): void {
     if (!this.paddle) return;
     if (this.wideUntil && timestamp >= this.wideUntil) {
-      this.paddle.scale.x = 1;
+      this.paddle.scale.x = DIFFICULTY_SETTINGS[this.difficulty].paddleScale;
       this.wideUntil = 0;
     }
     if (this.slowUntil && timestamp >= this.slowUntil) {
@@ -501,7 +524,7 @@ export class ArcadeScene {
         this.callbacks.onLivesChange(this.lives);
         this.callbacks.onPowerUp('Extra life collected!');
       } else {
-        this.score += 250;
+        this.score += POINTS.lifeBonus;
         this.callbacks.onScoreChange(this.score);
         this.callbacks.onPowerUp('Life bonus: +250 points!');
       }
@@ -524,7 +547,7 @@ export class ArcadeScene {
   }
 
   private nextLevel(): void {
-    this.score += 500;
+    this.score += POINTS.level;
     this.callbacks.onScoreChange(this.score);
     if (this.level >= FINAL_LEVEL) {
       this.callbacks.onBossHealthChange(0, 0);
@@ -537,7 +560,7 @@ export class ArcadeScene {
     this.removeBricks();
     this.createBricks();
     const slowFactor = this.slowUntil ? SLOW_FACTOR : 1;
-    const speed = Math.min(0.18, Math.hypot(this.velocityX, this.velocityY) / slowFactor + 0.012);
+    const speed = Math.min(MAX_BALL_SPEED, Math.hypot(this.velocityX, this.velocityY) / slowFactor + 0.012);
     const direction = this.velocityX < 0 ? -1 : 1;
     this.velocityX = direction * speed * 0.48 * slowFactor;
     this.velocityY = Math.sqrt(speed * speed - (speed * 0.48) ** 2) * slowFactor;
