@@ -1,0 +1,100 @@
+import { vi } from 'vitest';
+import { ArcadeScene, type ArcadeCallbacks, type Difficulty } from '../src/game/ArcadeScene';
+
+export const FRAME_MS = 16.67;
+
+interface TestMesh {
+  position: { x: number; y: number };
+  scale: { x: number };
+  userData: Record<string, unknown>;
+}
+
+/** The private state the tests set up directly to create exact collisions. */
+interface SceneInternals {
+  ball: TestMesh;
+  paddle: TestMesh;
+  bricks: TestMesh[];
+  level: number;
+  lives: number;
+  velocityX: number;
+  velocityY: number;
+  paddleTargetX: number;
+  ballInFlight: boolean;
+  viewHeight: number;
+  createBricks(): void;
+  removeBricks(): void;
+  prepareServe(): void;
+  launchBall(): void;
+  activatePowerUp(kind: 'wide' | 'life' | 'slow', timestamp: number): void;
+}
+
+/** Runs the real scene, advancing its animation loop by hand. Needs a mocked WebGLRenderer. */
+export function createHarness(difficulty: Difficulty) {
+  let nextFrame: FrameRequestCallback = () => undefined;
+  let now = 1000;
+  vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => { nextFrame = callback; return 1; });
+  vi.stubGlobal('cancelAnimationFrame', () => undefined);
+
+  const callbacks = {
+    onScoreChange: vi.fn<ArcadeCallbacks['onScoreChange']>(),
+    onLivesChange: vi.fn<ArcadeCallbacks['onLivesChange']>(),
+    onLevelChange: vi.fn<ArcadeCallbacks['onLevelChange']>(),
+    onPowerUp: vi.fn<ArcadeCallbacks['onPowerUp']>(),
+    onPowerUpCollected: vi.fn<ArcadeCallbacks['onPowerUpCollected']>(),
+    onBallReady: vi.fn<ArcadeCallbacks['onBallReady']>(),
+    onSound: vi.fn<ArcadeCallbacks['onSound']>(),
+    onBossHealthChange: vi.fn<ArcadeCallbacks['onBossHealthChange']>(),
+    onGameOver: vi.fn<ArcadeCallbacks['onGameOver']>(),
+  };
+  const scene = new ArcadeScene(document.createElement('div'), callbacks);
+  const state = scene as unknown as SceneInternals;
+  const frame = () => { now += FRAME_MS; nextFrame(now); };
+  frame();
+  scene.start(difficulty);
+
+  return {
+    scene,
+    state,
+    callbacks,
+    frame,
+    now: () => now,
+    skip: (milliseconds: number) => { now += milliseconds; },
+    speed: () => Math.hypot(state.velocityX, state.velocityY),
+    fly: (x: number, y: number, velocityX: number, velocityY: number) => {
+      state.ball.position.x = x;
+      state.ball.position.y = y;
+      state.velocityX = velocityX;
+      state.velocityY = velocityY;
+      state.ballInFlight = true;
+    },
+    loadLevel: (level: number) => {
+      state.level = level;
+      state.removeBricks();
+      state.createBricks();
+    },
+  };
+}
+
+export type Harness = ReturnType<typeof createHarness>;
+
+/** Makes Math.random repeatable. */
+export function seedRandom(seed: number): void {
+  let value = seed;
+  vi.spyOn(Math, 'random').mockImplementation(() => {
+    value = (value * 1_664_525 + 1_013_904_223) % 4_294_967_296;
+    return value / 4_294_967_296;
+  });
+}
+
+/** Plays with a slightly inaccurate paddle until the campaign ends, or the frame limit is reached. */
+export function autoplay(game: Harness, maxFrames: number, onFrame: () => void): void {
+  let aim = 0;
+  game.state.lives = 99;
+  for (let index = 0; index < maxFrames && game.callbacks.onGameOver.mock.calls.length === 0; index += 1) {
+    if (!game.state.ballInFlight) game.state.launchBall();
+    if (index % 40 === 0) aim = (Math.random() - 0.5) * 1.6;
+    game.state.paddleTargetX = game.state.ball.position.x + aim;
+    game.frame();
+    onFrame();
+  }
+}

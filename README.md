@@ -32,6 +32,15 @@ npm start
 
 Open [http://localhost:3000](http://localhost:3000). The API saves completed scores in `data/scores.json`.
 
+## Tests
+
+```sh
+npm test
+npm run typecheck
+```
+
+The tests cover the game physics, the session and dialog flow, and the API. The API tests use a temporary folder, so they do not change `data/scores.json`.
+
 ## Controls
 
 - Move the paddle with the mouse, touch, or left/right arrow keys (A / D also work).
