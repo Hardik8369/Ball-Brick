@@ -9,6 +9,12 @@ const MAX_LIVES = 5;
 const SLOW_FACTOR = 0.72;
 const MAX_BALL_SPEED = 0.18;
 const BOSS_HIT_COOLDOWN_MS = 250;
+/** Wider screens get side walls, so the ball does not spend most of its time beside the bricks. */
+const MAX_PLAY_WIDTH = 8;
+const WALL_THICKNESS = 0.24;
+/** The ball flies slightly in front of the bricks. The walls share its depth, so bounces line up on screen. */
+const BALL_DEPTH = 0.5;
+const BALL_RADIUS = 0.19;
 
 export type { Difficulty };
 
@@ -40,6 +46,15 @@ export class ArcadeScene {
   private readonly callbacks: ArcadeCallbacks;
   private ball: THREE.Mesh<THREE.SphereGeometry, THREE.MeshStandardMaterial> | null = null;
   private paddle: THREE.Mesh<THREE.BoxGeometry, THREE.MeshStandardMaterial> | null = null;
+  /** Shown during games. The walls inside it are only visible when the screen is wide enough to need them. */
+  private readonly sideWalls = new THREE.Group();
+  private readonly wallGeometry = new THREE.BoxGeometry(WALL_THICKNESS, 1, 0.36);
+  private readonly wallMaterial = new THREE.MeshStandardMaterial({
+    color: 0x5f7396,
+    emissive: 0x2b3d5f,
+    emissiveIntensity: 0.6,
+    roughness: 0.5,
+  });
   private bricks: Brick[] = [];
   private powerUps: FallingPowerUp[] = [];
   private running = true;
@@ -58,6 +73,7 @@ export class ArcadeScene {
   private leftPressed = false;
   private rightPressed = false;
   private viewWidth = 1;
+  private playWidth = 1;
   private viewHeight = 1;
   private lastFrameTime = 0;
   private animationFrame = 0;
@@ -81,6 +97,10 @@ export class ArcadeScene {
     const fillLight = new THREE.PointLight(0x7795ff, 35, 35);
     fillLight.position.set(5, -3, 7);
     this.scene.add(fillLight);
+
+    this.sideWalls.add(new THREE.Mesh(this.wallGeometry, this.wallMaterial), new THREE.Mesh(this.wallGeometry, this.wallMaterial));
+    this.sideWalls.visible = false;
+    this.scene.add(this.sideWalls);
 
     this.resize();
     window.addEventListener('resize', this.resize);
@@ -121,6 +141,7 @@ export class ArcadeScene {
     this.pausedAt = 0;
     if (this.ball) this.ball.visible = false;
     if (this.paddle) this.paddle.visible = false;
+    this.sideWalls.visible = false;
     this.bricks.forEach(brick => { brick.visible = false; });
     this.powerUps.forEach(powerUp => { powerUp.mesh.visible = false; });
   }
@@ -160,6 +181,8 @@ export class ArcadeScene {
     this.ball?.material.dispose();
     this.paddle?.geometry.dispose();
     this.paddle?.material.dispose();
+    this.wallGeometry.dispose();
+    this.wallMaterial.dispose();
     this.renderer.dispose();
     this.renderer.domElement.remove();
   }
@@ -190,6 +213,7 @@ export class ArcadeScene {
     }
     this.ball.visible = true;
     this.paddle.visible = true;
+    this.sideWalls.visible = true;
     this.resize();
   }
 
@@ -279,12 +303,36 @@ export class ArcadeScene {
     this.renderer.setSize(width, height);
     this.viewHeight = 2 * this.camera.position.z * Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2));
     this.viewWidth = this.viewHeight * this.camera.aspect;
+    this.playWidth = Math.min(this.viewWidth, MAX_PLAY_WIDTH);
+    this.sideWalls.children.forEach((wall, index) => {
+      wall.visible = this.hasSideWalls();
+      wall.position.set((index === 0 ? -1 : 1) * (this.playWidth + WALL_THICKNESS) / 2, 0, BALL_DEPTH);
+      wall.scale.y = this.viewHeight;
+    });
     if (this.paddle) {
       this.paddle.position.y = -this.viewHeight / 2 + 1.05;
-      const halfWidth = 0.95 * this.paddle.scale.x + 0.19;
-      this.paddle.position.x = this.clamp(this.paddle.position.x, -this.viewWidth / 2 + halfWidth, this.viewWidth / 2 - halfWidth);
+      this.keepPaddleInside();
+    }
+    if (this.ball && this.paddle) {
+      const maxBallX = this.playWidth / 2 - BALL_RADIUS;
+      this.ball.position.x = this.ballInFlight
+        ? this.clamp(this.ball.position.x, -maxBallX, maxBallX)
+        : this.paddle.position.x;
     }
   };
+
+  private hasSideWalls(): boolean {
+    return this.playWidth < this.viewWidth;
+  }
+
+  private maxPaddleX(): number {
+    return this.playWidth / 2 - 0.95 * this.paddle!.scale.x - 0.19;
+  }
+
+  private keepPaddleInside(): void {
+    const maxPaddleX = this.maxPaddleX();
+    this.paddle!.position.x = this.clamp(this.paddle!.position.x, -maxPaddleX, maxPaddleX);
+  }
 
   private onPointerMove = (event: PointerEvent): void => {
     if (!this.playing) return;
@@ -333,7 +381,7 @@ export class ArcadeScene {
 
   private prepareServe(): void {
     if (!this.ball || !this.paddle) return;
-    this.ball.position.set(this.paddle.position.x, this.paddle.position.y + 0.45, 0.5);
+    this.ball.position.set(this.paddle.position.x, this.paddle.position.y + 0.45, BALL_DEPTH);
     this.velocityX = 0;
     this.velocityY = 0;
     this.ballInFlight = false;
@@ -356,22 +404,24 @@ export class ArcadeScene {
     if (!this.ball || !this.paddle || !this.playing) return;
     this.updatePowerUps(delta, timestamp);
     const halfPaddle = 0.95 * this.paddle.scale.x;
-    const maxPaddleX = this.viewWidth / 2 - halfPaddle - 0.19;
+    const maxPaddleX = this.maxPaddleX();
     if (this.leftPressed) this.paddleTargetX -= 0.16 * delta;
     if (this.rightPressed) this.paddleTargetX += 0.16 * delta;
     this.paddleTargetX = this.clamp(this.paddleTargetX, -maxPaddleX, maxPaddleX);
     this.paddle.position.x += (this.paddleTargetX - this.paddle.position.x) * Math.min(1, 0.38 * delta);
+    // A paddle that widens beside a wall would otherwise poke through it for a few frames.
+    if (this.hasSideWalls()) this.keepPaddleInside();
 
     if (!this.ballInFlight) {
-      this.ball.position.set(this.paddle.position.x, this.paddle.position.y + 0.45, 0.5);
+      this.ball.position.set(this.paddle.position.x, this.paddle.position.y + 0.45, BALL_DEPTH);
       return;
     }
 
     this.ball.position.x += this.velocityX * delta;
     this.ball.position.y += this.velocityY * delta;
-    const radius = 0.19;
-    const leftEdge = -this.viewWidth / 2 + radius;
-    const rightEdge = this.viewWidth / 2 - radius;
+    const radius = BALL_RADIUS;
+    const leftEdge = -this.playWidth / 2 + radius;
+    const rightEdge = this.playWidth / 2 - radius;
     const topEdge = this.viewHeight / 2 - radius;
     if (this.ball.position.x < leftEdge) { this.ball.position.x = leftEdge; this.velocityX = Math.abs(this.velocityX); }
     if (this.ball.position.x > rightEdge) { this.ball.position.x = rightEdge; this.velocityX = -Math.abs(this.velocityX); }

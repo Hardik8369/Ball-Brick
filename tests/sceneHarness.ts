@@ -9,11 +9,18 @@ interface TestMesh {
   userData: Record<string, unknown>;
 }
 
+interface TestWall {
+  visible: boolean;
+  position: { x: number };
+  geometry: { parameters: { width: number } };
+}
+
 /** The private state the tests set up directly to create exact collisions. */
 interface SceneInternals {
   ball: TestMesh;
   paddle: TestMesh;
   bricks: TestMesh[];
+  sideWalls: { visible: boolean; children: TestWall[] };
   level: number;
   lives: number;
   velocityX: number;

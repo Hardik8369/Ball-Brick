@@ -2,3 +2,4 @@
 dist/
 dist-server/
 data/scores.json
+data/
