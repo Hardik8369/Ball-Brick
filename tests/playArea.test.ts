@@ -5,14 +5,7 @@ import { autoplay, createHarness, seedRandom, type Harness } from './sceneHarnes
 
 vi.mock('three', async importOriginal => ({
   ...await importOriginal<typeof import('three')>(),
-  WebGLRenderer: class {
-    domElement = document.createElement('canvas');
-    setPixelRatio() {}
-    setSize() {}
-    setClearColor() {}
-    render() {}
-    dispose() {}
-  },
+  WebGLRenderer: (await import('./fakeRenderer')).FakeRenderer,
 }));
 
 const DESKTOP = [1920, 1080] as const;

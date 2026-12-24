@@ -5,6 +5,7 @@ import type { ArcadeScene, Difficulty, TimedPowerUp } from './game/ArcadeScene';
 import { SoundEffects } from './game/SoundEffects';
 import type { SoundEffectName, SoundSettings } from './game/SoundEffects';
 import { ACHIEVEMENTS, loadAchievements, saveAchievements } from './game/Achievements';
+import { DEFAULT_GRAPHICS, isGraphicsQuality, type GraphicsQuality } from './game/graphics';
 import { DIFFICULTY_SETTINGS } from './game/rules';
 import { themeForLevel } from './game/theme';
 import { Backdrop } from './ui/Backdrop';
@@ -22,6 +23,7 @@ const PROFILE_STORAGE_KEY = 'ball-brick.player-profile.v1';
 const SOUND_STORAGE_KEY = 'ball-brick.sound-settings.v1';
 const DIFFICULTY_STORAGE_KEY = 'ball-brick.difficulty.v1';
 const SHAKE_STORAGE_KEY = 'ball-brick.screen-shake.v1';
+const GRAPHICS_STORAGE_KEY = 'ball-brick.graphics.v1';
 /** Long enough to enjoy the loading animation. Real loading may take longer on a slow connection. */
 const MIN_LOADING_MS = 1_400;
 const LOADING_FADE_MS = 450;
@@ -50,6 +52,15 @@ function loadScreenShake(): boolean {
     return localStorage.getItem(SHAKE_STORAGE_KEY) !== 'off';
   } catch {
     return true;
+  }
+}
+
+function loadGraphics(): GraphicsQuality {
+  try {
+    const value = localStorage.getItem(GRAPHICS_STORAGE_KEY);
+    return isGraphicsQuality(value) ? value : DEFAULT_GRAPHICS;
+  } catch {
+    return DEFAULT_GRAPHICS;
   }
 }
 
@@ -103,6 +114,8 @@ function isPlayerProfile(value: unknown): value is PlayerProfile {
     typeof candidate.age === 'number' && Number.isInteger(candidate.age) && candidate.age >= 1 && candidate.age <= 120;
 }
 
+const isInGame = (screen: GameScreen) => screen === 'playing' || screen === 'paused' || screen === 'resuming' || screen === 'levelup';
+
 type Dialog = 'options' | 'achievements' | 'scores' | 'exit';
 
 export function App() {
@@ -120,7 +133,16 @@ export function App() {
   const sessionId = useRef<string | null>(null);
   const currentScore = useRef(0);
   const scoreQueue = useRef<Promise<void>>(Promise.resolve());
-  const [screen, setScreen] = useState<GameScreen>('loading');
+  const [screen, showScreen] = useState<GameScreen>('loading');
+  /**
+   * The screen as of the latest change. React shows a change a moment later, so anything that can happen at any time,
+   * like the player leaving, has to look here. Otherwise it would act on the previous screen.
+   */
+  const latestScreen = useRef<GameScreen>('loading');
+  const setScreen = useCallback((next: GameScreen) => {
+    latestScreen.current = next;
+    showScreen(next);
+  }, []);
   const [loadProgress, setLoadProgress] = useState(0);
   const [shownLongEnough, setShownLongEnough] = useState(false);
   const [showLoading, setShowLoading] = useState(true);
@@ -138,6 +160,11 @@ export function App() {
   const [scores, setScores] = useState<HighScore[]>([]);
   const [scoresUnavailable, setScoresUnavailable] = useState(false);
   const [screenShake, setScreenShake] = useState(loadScreenShake);
+  const [graphics, setGraphics] = useState(loadGraphics);
+  /** The scene reads this for every frame, so a change shows at once. */
+  const currentGraphics = useRef(graphics);
+  /** How long the picture is slowed down for, or 0 at normal speed. */
+  const [slowMotionMs, setSlowMotionMs] = useState(0);
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const [question, setQuestion] = useState<PauseQuestion | null>(null);
   const [outcome, setOutcome] = useState<GameResult | null>(null);
@@ -241,7 +268,7 @@ export function App() {
       isNewBest: saved === 'saved' && finalScore > (previousBest ?? 0),
       message: summary + messages[saved],
     } : current);
-  }, [closeSession, playSound, unlockAchievement]);
+  }, [closeSession, playSound, unlockAchievement, setScreen]);
 
   useEffect(() => () => {
     scene.current?.dispose();
@@ -284,7 +311,22 @@ export function App() {
     }
   }, [screenShake]);
 
-  const inGame = screen === 'playing' || screen === 'paused' || screen === 'resuming' || screen === 'levelup';
+  useEffect(() => {
+    currentGraphics.current = graphics;
+    try {
+      localStorage.setItem(GRAPHICS_STORAGE_KEY, graphics);
+    } catch {
+      // The setting still applies for this visit.
+    }
+  }, [graphics]);
+
+  useEffect(() => {
+    if (!slowMotionMs) return;
+    const timer = window.setTimeout(() => setSlowMotionMs(0), slowMotionMs);
+    return () => window.clearTimeout(timer);
+  }, [slowMotionMs]);
+
+  const inGame = isInGame(screen);
   useEffect(() => {
     if (!inGame) return;
     // A paused game sends no score updates, so check in to keep its session alive.
@@ -321,6 +363,7 @@ export function App() {
       onSound: playSound,
       onBossHealthChange: (current, maximum) => setBossHealth({ current, maximum }),
       onGameOver: result => { void onGameOver(result); },
+      onSlowMotion: setSlowMotionMs,
       onBricksChange: (remaining, total) => setBricks({ remaining, total }),
       onTimedPowerUp: (kind, durationMs) => {
         timerId.current += 1;
@@ -337,8 +380,9 @@ export function App() {
       },
       prefersReducedMotion,
       allowsShake: () => shakeAllowed.current,
+      getGraphics: () => currentGraphics.current,
     });
-  }, [notify, onGameOver, onScoreChange, playSound, unlockAchievement]);
+  }, [notify, onGameOver, onScoreChange, playSound, unlockAchievement, setScreen]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => setShownLongEnough(true), MIN_LOADING_MS);
@@ -362,7 +406,7 @@ export function App() {
     const savedProfile = loadProfile();
     setProfile(savedProfile);
     setScreen(savedProfile ? 'menu' : 'profile');
-  }, [loadProgress, screen, shownLongEnough]);
+  }, [loadProgress, screen, shownLongEnough, setScreen]);
 
   const isLoading = screen === 'loading';
   useEffect(() => {
@@ -375,6 +419,7 @@ export function App() {
     setDialog(null);
     setQuestion(null);
     setOutcome(null);
+    setSlowMotionMs(0);
     setScreen('starting');
     try {
       void getSound().unlock().catch(() => undefined);
@@ -397,7 +442,7 @@ export function App() {
       setScreen('menu');
       notify(`Could not start a game. Start the local server first. ${error instanceof Error ? error.message : ''}`);
     }
-  }, [difficulty, getSound, notify, prepareScene, profile]);
+  }, [difficulty, getSound, notify, prepareScene, profile, setScreen]);
 
   const startGame = useCallback(async () => {
     if (screen === 'starting' || inGame) return;
@@ -406,7 +451,7 @@ export function App() {
       return;
     }
     await beginGame();
-  }, [beginGame, inGame, profile, screen]);
+  }, [beginGame, inGame, profile, screen, setScreen]);
 
   const endSession = useCallback(async () => {
     const messages: Record<SaveOutcome, string> = {
@@ -423,9 +468,10 @@ export function App() {
     setBallReady(false);
     setQuestion(null);
     setOutcome(null);
+    setSlowMotionMs(0);
     setScreen('menu');
     if (inGame) await endSession();
-  }, [endSession, inGame, screen]);
+  }, [endSession, inGame, screen, setScreen]);
 
   const restartGame = useCallback(async () => {
     if (screen !== 'paused') return;
@@ -436,10 +482,10 @@ export function App() {
   }, [beginGame, endSession, screen]);
 
   const pauseGame = useCallback(() => {
-    if (!inGame || screen === 'paused') return;
+    if (!isInGame(latestScreen.current) || latestScreen.current === 'paused') return;
     scene.current?.pause();
     setScreen('paused');
-  }, [inGame, screen]);
+  }, [setScreen]);
 
   const askToQuit = useCallback(() => {
     if (!inGame) return;
@@ -451,16 +497,18 @@ export function App() {
     if (screen !== 'paused') return;
     setQuestion(null);
     setScreen('resuming');
-  }, [screen]);
+  }, [screen, setScreen]);
 
   const onCountdownTick = useCallback(() => playSound('count'), [playSound]);
   const onCountdownDone = useCallback(() => {
+    // The player may have left at the very end of the countdown.
+    if (latestScreen.current !== 'resuming') return;
     playSound('go');
     setNewLevel(null);
     scene.current?.resume();
     setScreen('playing');
-  }, [playSound]);
-  const onLevelCelebrated = useCallback(() => setScreen(current => current === 'levelup' ? 'resuming' : current), []);
+  }, [playSound, setScreen]);
+  const onLevelCelebrated = useCallback(() => { if (latestScreen.current === 'levelup') setScreen('resuming'); }, [setScreen]);
 
   useEffect(() => {
     if (screen !== 'playing' || newLevel === null) return;
@@ -506,7 +554,7 @@ export function App() {
     };
     window.addEventListener('keydown', onEscape);
     return () => window.removeEventListener('keydown', onEscape);
-  }, [dialog, pauseGame, profile, question, quitToMenu, resumeGame, screen]);
+  }, [dialog, pauseGame, profile, question, quitToMenu, resumeGame, screen, setScreen]);
 
   const saveProfile = (nextProfile: PlayerProfile) => {
     setProfile(nextProfile);
@@ -581,7 +629,7 @@ export function App() {
           bricks={bricks}
           boss={bossHealth}
           timers={timers}
-          running={screen === 'playing'}
+          running={screen === 'playing' && !slowMotionMs}
           canPause={screen === 'playing' || screen === 'resuming'}
           covered={screen === 'paused' || screen === 'levelup'}
           onPause={pauseGame}
@@ -639,7 +687,8 @@ export function App() {
           onQuit={() => void quitToMenu()}
         />
       )}
-      {screen === 'over' && outcome && (
+      {/* A win by defeating the boss is shown in slow motion first. */}
+      {screen === 'over' && outcome && !slowMotionMs && (
         <ResultPanel outcome={outcome} onPlayAgain={() => void startGame()} onMenu={() => void quitToMenu()} />
       )}
 
@@ -647,10 +696,12 @@ export function App() {
         <OptionsPanel
           sound={soundSettings}
           screenShake={screenShake}
+          graphics={graphics}
           difficulty={difficulty}
           duringGame={screen !== 'menu'}
           onSoundChange={changeSound}
           onScreenShakeChange={enabled => { setScreenShake(enabled); playToggleSound(); }}
+          onGraphicsChange={value => { setGraphics(value); playToggleSound(); }}
           onDifficultyChange={value => { setDifficulty(value); playToggleSound(); }}
           onEditProfile={() => { setDialog(null); setScreen('profile'); }}
           onClose={() => setDialog(null)}

@@ -1,5 +1,5 @@
 import { vi } from 'vitest';
-import { ArcadeScene, type ArcadeCallbacks, type Difficulty } from '../src/game/ArcadeScene';
+import { ArcadeScene, type ArcadeCallbacks, type ArcadeView, type Difficulty } from '../src/game/ArcadeScene';
 
 export const FRAME_MS = 16.67;
 
@@ -36,7 +36,7 @@ interface SceneInternals {
 }
 
 /** Runs the real scene, advancing its animation loop by hand. Needs a mocked WebGLRenderer. */
-export function createHarness(difficulty: Difficulty) {
+export function createHarness(difficulty: Difficulty, view: Partial<ArcadeView> = {}, extraCallbacks: Partial<ArcadeCallbacks> = {}) {
   let nextFrame: FrameRequestCallback = () => undefined;
   let now = 1000;
   vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => { nextFrame = callback; return 1; });
@@ -53,9 +53,15 @@ export function createHarness(difficulty: Difficulty) {
     onBossHealthChange: vi.fn<ArcadeCallbacks['onBossHealthChange']>(),
     onGameOver: vi.fn<ArcadeCallbacks['onGameOver']>(),
   };
-  const scene = new ArcadeScene(document.createElement('div'), callbacks);
+  const scene = new ArcadeScene(document.createElement('div'), { ...callbacks, ...extraCallbacks }, {
+    getInsets: () => ({ top: 0, bottom: 0 }),
+    prefersReducedMotion: () => false,
+    allowsShake: () => true,
+    getGraphics: () => 'medium',
+    ...view,
+  });
   const state = scene as unknown as SceneInternals;
-  const frame = () => { now += FRAME_MS; nextFrame(now); };
+  const frame = (milliseconds = FRAME_MS) => { now += milliseconds; nextFrame(now); };
   frame();
   scene.start(difficulty);
 

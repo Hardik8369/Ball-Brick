@@ -4,14 +4,7 @@ import { autoplay, createHarness, seedRandom, type Harness } from './sceneHarnes
 
 vi.mock('three', async importOriginal => ({
   ...await importOriginal<typeof import('three')>(),
-  WebGLRenderer: class {
-    domElement = document.createElement('canvas');
-    setPixelRatio() {}
-    setSize() {}
-    setClearColor() {}
-    render() {}
-    dispose() {}
-  },
+  WebGLRenderer: (await import('./fakeRenderer')).FakeRenderer,
 }));
 
 const MAX_SPEED = 0.18 + 1e-9;

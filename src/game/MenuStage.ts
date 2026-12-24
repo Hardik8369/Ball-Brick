@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { LAGOON } from './theme';
-import { addToyLights, createBall, createPaddle, disposeTree, toyBox, toyMaterial } from './toys';
+import { createEnvironment, surfaceMaterial } from './surfaces';
+import { addToyLights, createBall, createPaddle, disposeTree, toyBox } from './toys';
 
 const CAMERA_DISTANCE = 14;
 /** Where bricks float, as a share of the half width and half height of the view. */
@@ -15,6 +16,7 @@ const BRICK_Y = 1.75;
 export class MenuStage {
   readonly scene = new THREE.Scene();
   readonly camera = new THREE.PerspectiveCamera(50, 1, 0.1, 100);
+  private readonly environment = createEnvironment(LAGOON);
   private readonly floating: THREE.Mesh[] = [];
   private readonly row: THREE.Mesh[] = [];
   private readonly ball = createBall();
@@ -24,8 +26,9 @@ export class MenuStage {
   constructor(private readonly reducedMotion: () => boolean) {
     this.camera.position.z = CAMERA_DISTANCE;
     addToyLights(this.scene);
+    this.scene.environment = this.environment;
     const geometry = toyBox(1.15, 0.56, 0.5, 0.13);
-    const materials = LAGOON.bricks.map(color => toyMaterial(color));
+    const materials = LAGOON.bricks.map((color, index) => surfaceMaterial(index % 2 === 0 ? 'glass' : 'stone', color));
     FLOATING.forEach((_place, index) => {
       const brick = new THREE.Mesh(geometry, materials[index % materials.length]);
       brick.position.z = -1.5 - (index % 3) * 1.4;
@@ -81,5 +84,6 @@ export class MenuStage {
 
   dispose(): void {
     disposeTree(this.scene);
+    this.environment.dispose();
   }
 }

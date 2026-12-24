@@ -182,6 +182,15 @@ button.option-row:hover { background: rgba(2,28,39,.75); }
 .option-volume input::-webkit-slider-thumb { width: 42px; height: 42px; margin-top: -12px; border: 3px solid var(--navy-line); border-radius: 50%; appearance: none; -webkit-appearance: none; background: radial-gradient(circle at 35% 26%, #fff 0 12%, #ff958a 36%, var(--coral) 60%, #c8304f); box-shadow: 0 3px 0 var(--navy-line); }
 .option-volume input::-moz-range-thumb { width: 36px; height: 36px; border: 3px solid var(--navy-line); border-radius: 50%; background: radial-gradient(circle at 35% 26%, #fff 0 12%, #ff958a 36%, var(--coral) 60%, #c8304f); }
 .option-note { margin: 10px 0 0; color: var(--soft); font-size: .92rem; }
+.graphics { min-width: 0; margin: 4px 0 14px; padding: 0; border: 0; }
+.graphics legend { width: 100%; margin-bottom: 8px; padding: 0; font: 400 1.25rem/1 var(--display); }
+.graphics-choices { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; padding: 6px; border-radius: 19px; background: rgba(2,28,39,.55); }
+.graphics-choices label { position: relative; }
+.graphics-choices input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.graphics-choices span { display: grid; min-height: 46px; place-items: center; border: 3px solid transparent; border-radius: 14px; font-weight: 800; }
+.graphics-choices label:hover span { background: rgba(255,255,255,.1); }
+.graphics-choices :checked + span { border-color: var(--navy-line); color: #422000; background: linear-gradient(rgba(255,255,255,.4), transparent 45%), var(--sunny); }
+.graphics-choices :focus-visible + span { outline: 4px solid #fff; outline-offset: 2px; }
 .difficulty { min-width: 0; margin: 4px 0 14px; padding: 0; border: 0; }
 .difficulty legend { width: 100%; margin-bottom: 8px; padding: 0; font: 400 1.25rem/1 var(--display); }
 .difficulty-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 9px; padding-top: 7px; }

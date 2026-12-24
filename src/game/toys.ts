@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
+import { surfaceMaterial } from './surfaces';
 
 /** A bevelled box that is lighter at the top and darker at the bottom, like moulded plastic. */
 export function toyBox(width: number, height: number, depth: number, radius: number, segments = 3): RoundedBoxGeometry {
@@ -14,35 +15,37 @@ export function toyBox(width: number, height: number, depth: number, radius: num
   return geometry;
 }
 
-/** Glossy plastic. Phong shading keeps it cheap enough for phones. */
-export function toyMaterial(color: number, shaded = true): THREE.MeshPhongMaterial {
-  const material = new THREE.MeshPhongMaterial({ color, specular: 0x4c4c4c, shininess: 60, vertexColors: shaded });
-  material.emissive.set(color).multiplyScalar(0.16);
-  return material;
-}
-
-export function addToyLights(scene: THREE.Scene): void {
-  scene.add(new THREE.HemisphereLight(0xffffff, 0x5f8fa8, 2.1));
-  const sun = new THREE.DirectionalLight(0xfff4dc, 2.1);
-  sun.position.set(-4, 9, 11);
+/** Adds the lamps and returns the main one, which can cast shadows. Most of the soft light comes from the scene's environment. */
+export function addToyLights(scene: THREE.Scene): THREE.DirectionalLight {
+  scene.add(new THREE.HemisphereLight(0xffffff, 0x5f8fa8, 0.4));
+  const sun = new THREE.DirectionalLight(0xfff4dc, 1.75);
+  sun.position.set(-3.5, 7, 12);
   scene.add(sun);
+  return sun;
 }
 
-/** The ball is near-white with a dark rim, so it stays readable over any brick colour. */
-export function createBall(): THREE.Mesh<THREE.SphereGeometry, THREE.MeshPhongMaterial> {
-  const material = new THREE.MeshPhongMaterial({ color: 0xfffbef, emissive: 0x6d675a, specular: 0xffffff, shininess: 90 });
-  const ball = new THREE.Mesh(new THREE.SphereGeometry(0.18, 24, 20), material);
+/**
+ * A polished metal ball. It is pale with a dark rim, and is drawn last and on top of everything,
+ * so it stays readable over any brick colour and any flying pieces.
+ */
+export function createBall(): THREE.Mesh<THREE.SphereGeometry, THREE.MeshStandardMaterial> {
+  const material = new THREE.MeshStandardMaterial({
+    color: 0xffffff, emissive: 0x55524a, metalness: 1, roughness: 0.13, envMapIntensity: 1.15, transparent: true, depthTest: false,
+  });
+  const ball = new THREE.Mesh(new THREE.SphereGeometry(0.18, 32, 24), material);
+  ball.renderOrder = 12;
   const rim = new THREE.Mesh(
     new THREE.SphereGeometry(0.218, 24, 20),
-    new THREE.MeshBasicMaterial({ color: 0x03141d, side: THREE.BackSide }),
+    new THREE.MeshBasicMaterial({ color: 0x03141d, side: THREE.BackSide, transparent: true, depthTest: false }),
   );
+  rim.renderOrder = 11;
   ball.add(rim);
   return ball;
 }
 
 /** The final boss: a grumpy brick. Like the paddle, it is drawn at the given depth. */
-export function createBoss(width: number, height: number, depth: number): THREE.Mesh<RoundedBoxGeometry, THREE.MeshPhongMaterial> {
-  const boss = new THREE.Mesh(toyBox(width, height, 0.44, 0.16, 4).translate(0, 0, depth), toyMaterial(0xb45cf0));
+export function createBoss(width: number, height: number, depth: number): THREE.Mesh<RoundedBoxGeometry, THREE.MeshStandardMaterial> {
+  const boss = new THREE.Mesh(toyBox(width, height, 0.44, 0.16, 4).translate(0, 0, depth), surfaceMaterial('metal', 0xb45cf0));
   const front = depth + 0.22;
   for (const side of [-1, 1]) {
     const eye = new THREE.Mesh(new THREE.CircleGeometry(0.12, 20), new THREE.MeshBasicMaterial({ color: 0xffd75a }));
@@ -58,14 +61,14 @@ export function createBoss(width: number, height: number, depth: number): THREE.
 }
 
 /** The depth moves only the drawing towards the camera, not the mesh itself. */
-export function createPaddle(depth = 0): THREE.Mesh<RoundedBoxGeometry, THREE.MeshPhongMaterial> {
+export function createPaddle(depth = 0): THREE.Mesh<RoundedBoxGeometry, THREE.MeshStandardMaterial> {
   // The bat is drawn up to the height where the ball bounces.
   const geometry = toyBox(1.9, 0.38, 0.5, 0.18, 5);
   geometry.translate(0, 0.02, depth);
-  const paddle = new THREE.Mesh(geometry, toyMaterial(0xff5d5d));
+  const paddle = new THREE.Mesh(geometry, surfaceMaterial('paint', 0xff5d5d));
   const capGeometry = toyBox(0.4, 0.42, 0.54, 0.19, 5);
   for (const side of [-1, 1]) {
-    const cap = new THREE.Mesh(capGeometry, toyMaterial(0xffc928));
+    const cap = new THREE.Mesh(capGeometry, surfaceMaterial('metal', 0xffc928));
     cap.position.set(side * 0.75, 0.02, depth);
     paddle.add(cap);
   }

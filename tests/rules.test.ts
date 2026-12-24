@@ -5,14 +5,7 @@ import { autoplay, createHarness, seedRandom } from './sceneHarness';
 
 vi.mock('three', async importOriginal => ({
   ...await importOriginal<typeof import('three')>(),
-  WebGLRenderer: class {
-    domElement = document.createElement('canvas');
-    setPixelRatio() {}
-    setSize() {}
-    setClearColor() {}
-    render() {}
-    dispose() {}
-  },
+  WebGLRenderer: (await import('./fakeRenderer')).FakeRenderer,
 }));
 
 afterEach(() => {

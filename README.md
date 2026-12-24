@@ -23,8 +23,10 @@ A colourful 3D brick breaker for desktop web browsers. Clear five themed levels,
 - **Power-ups** that sometimes fall from broken bricks: a wider paddle for 10 seconds, a slower ball for 8 seconds, or an extra life. With all five lives, an extra life is worth 250 points instead.
 - **Pausing that waits for you:** the game pauses when you switch tab or window, and a 3-2-1 countdown runs before play resumes.
 - **Four achievements** and a top score.
-- **Options** for sound, volume, screen shake and difficulty, remembered by your browser.
-- **Reduced motion:** the game follows your system's reduced-motion setting.
+- **Options** for sound, volume, screen shake, graphics and difficulty, remembered by your browser.
+- **Realistic materials:** a polished metal ball, glass and stone bricks, and armoured bricks that crack. Each material has its own impact sound. A broken brick flashes, pops and shrinks away with a few sparkles.
+- **Graphics:** choose Low, Medium or High in the options. Lower settings run faster on slower computers.
+- **Reduced motion:** the game follows your system's reduced-motion setting, and leaves out the effect of breaking bricks, screen shake and slow motion.
 
 ## Controls
 

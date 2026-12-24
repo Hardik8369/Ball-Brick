@@ -1,5 +1,6 @@
 import { useState, type CSSProperties } from 'react';
 import type { Difficulty } from '../game/ArcadeScene';
+import type { GraphicsQuality } from '../game/graphics';
 import { DIFFICULTY_SETTINGS } from '../game/rules';
 import type { SoundSettings } from '../game/SoundEffects';
 import { Hearts } from './Hearts';
@@ -10,6 +11,12 @@ const DIFFICULTIES = [
   { value: 'casual', title: 'Casual', description: 'Wider bat, calmer ball' },
   { value: 'standard', title: 'Standard', description: 'A fair challenge' },
   { value: 'expert', title: 'Expert', description: 'Fast ball, armoured bricks' },
+] as const;
+
+const GRAPHICS = [
+  { value: 'low', title: 'Low', description: 'Fastest. No shadows or glow.' },
+  { value: 'medium', title: 'Medium', description: 'Soft shadows and a gentle glow.' },
+  { value: 'high', title: 'High', description: 'Sharpest, with extra glow. For fast computers.' },
 ] as const;
 
 function Toggle({ icon, label, checked, onChange }: { icon: IconName; label: string; checked: boolean; onChange: (checked: boolean) => void }) {
@@ -25,18 +32,20 @@ function Toggle({ icon, label, checked, onChange }: { icon: IconName; label: str
 interface OptionsPanelProps {
   sound: SoundSettings;
   screenShake: boolean;
+  graphics: GraphicsQuality;
   difficulty: Difficulty;
   /** During a game, a new difficulty waits for the next one. */
   duringGame: boolean;
   onSoundChange: (settings: SoundSettings) => void;
   onScreenShakeChange: (enabled: boolean) => void;
+  onGraphicsChange: (quality: GraphicsQuality) => void;
   onDifficultyChange: (difficulty: Difficulty) => void;
   onEditProfile: () => void;
   onClose: () => void;
 }
 
 export function OptionsPanel(props: OptionsPanelProps) {
-  const { sound, screenShake, difficulty, duringGame, onSoundChange, onScreenShakeChange, onDifficultyChange, onEditProfile, onClose } = props;
+  const { sound, screenShake, graphics, difficulty, duringGame, onSoundChange, onScreenShakeChange, onGraphicsChange, onDifficultyChange, onEditProfile, onClose } = props;
   const [showHelp, setShowHelp] = useState(false);
   const volume = sound.muted ? 0 : sound.volume;
   return (
@@ -67,6 +76,19 @@ export function OptionsPanel(props: OptionsPanelProps) {
         />
       </label>
       <Toggle icon="shake" label="Screen shake" checked={screenShake} onChange={onScreenShakeChange} />
+
+      <fieldset className="graphics" aria-describedby="graphics-note">
+        <legend>Graphics</legend>
+        <div className="graphics-choices">
+          {GRAPHICS.map(({ value, title }) => (
+            <label key={value}>
+              <input type="radio" name="graphics" value={value} checked={graphics === value} onChange={() => onGraphicsChange(value)} />
+              <span>{title}</span>
+            </label>
+          ))}
+        </div>
+        <p className="option-note" id="graphics-note">{GRAPHICS.find(({ value }) => value === graphics)?.description}</p>
+      </fieldset>
 
       <fieldset className="difficulty">
         <legend>Difficulty</legend>

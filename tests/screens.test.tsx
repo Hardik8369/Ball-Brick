@@ -2,10 +2,11 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../src/App';
-import type { ArcadeCallbacks } from '../src/game/ArcadeScene';
+import type { ArcadeCallbacks, ArcadeView } from '../src/game/ArcadeScene';
 
 const game = vi.hoisted(() => ({
   callbacks: null as unknown,
+  view: null as unknown,
   start: vi.fn<(difficulty: string) => void>(),
   pause: vi.fn<() => void>(),
   resume: vi.fn<() => void>(),
@@ -14,7 +15,7 @@ const callbacks = () => game.callbacks as ArcadeCallbacks;
 
 vi.mock('../src/game/ArcadeScene', () => ({
   ArcadeScene: class {
-    constructor(_host: HTMLElement, sceneCallbacks: unknown) { game.callbacks = sceneCallbacks; }
+    constructor(_host: HTMLElement, sceneCallbacks: unknown, view: unknown) { game.callbacks = sceneCallbacks; game.view = view; }
     start(difficulty: string) {
       game.start(difficulty);
       callbacks().onScoreChange(0);
@@ -221,7 +222,7 @@ describe('leaving the tab or window', () => {
     expect(panel('Paused')).toBeTruthy();
     expect(silenced).toBe(1);
     const whenLeaving = notes;
-    act(() => { callbacks().onSound('brick'); });
+    act(() => { callbacks().onSound('glass'); });
     expect(notes).toBe(whenLeaving);
     expect(finishes()).toHaveLength(0);
   });
@@ -256,6 +257,21 @@ describe('leaving the tab or window', () => {
     expect(game.resume).not.toHaveBeenCalled();
   });
 
+  it('stops the countdown even in its very last moment', async () => {
+    await playAndPause();
+    useFakeTimeouts();
+    press('Resume game');
+    pass(750);
+    pass(750);
+    // The countdown runs out before React has shown that the game is paused.
+    act(() => {
+      window.dispatchEvent(new Event('blur'));
+      vi.advanceTimersByTime(750);
+    });
+    expect(panel('Paused')).toBeTruthy();
+    expect(game.resume).not.toHaveBeenCalled();
+  });
+
   it('does not start the next level without the player', async () => {
     await openMenu();
     await play();
@@ -273,6 +289,36 @@ describe('leaving the tab or window', () => {
     await openMenu();
     press(/Play game/);
     fireEvent.blur(window);
+    expect(await screen.findByRole('dialog', { name: 'Paused' })).toBeTruthy();
+    expect(game.pause).toHaveBeenCalledTimes(1);
+  });
+
+  // The game starts in steps: it runs, then its controls appear, then the page reacts to key presses and the like.
+  // These switch away in between. A plain event does not make React hurry, unlike fireEvent.
+  const switchAway = () => { window.dispatchEvent(new Event('blur')); };
+
+  it('pauses a game that has started but is not on the screen yet', async () => {
+    await openMenu();
+    let wasShown = true;
+    game.start.mockImplementationOnce(() => queueMicrotask(() => {
+      wasShown = screen.queryByRole('button', { name: 'Pause game' }) !== null;
+      switchAway();
+    }));
+    press(/Play game/);
+    expect(await screen.findByRole('dialog', { name: 'Paused' })).toBeTruthy();
+    expect(wasShown).toBe(false);
+    expect(game.pause).toHaveBeenCalledTimes(1);
+  });
+
+  it('pauses a game whose controls appeared this very moment', async () => {
+    await openMenu();
+    const observer = new MutationObserver(() => {
+      if (!screen.queryByRole('button', { name: 'Pause game' })) return;
+      observer.disconnect();
+      switchAway();
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+    press(/Play game/);
     expect(await screen.findByRole('dialog', { name: 'Paused' })).toBeTruthy();
     expect(game.pause).toHaveBeenCalledTimes(1);
   });
@@ -351,6 +397,32 @@ describe('options', () => {
     expect((screen.getByRole('slider') as HTMLInputElement).value).toBe('0.8');
   });
 
+  it('offer Low, Medium and High graphics, which reach the running game at once and are remembered', async () => {
+    const graphics = () => (game.view as ArcadeView).getGraphics();
+    const choice = (name: string) => screen.getByRole('radio', { name }) as HTMLInputElement;
+    await playAndPause();
+    expect(graphics()).toBe('medium');
+    press(/Sound & options/);
+    const group = screen.getByRole('group', { name: 'Graphics' });
+    expect(within(group).getAllByRole('radio').map(option => (option as HTMLInputElement).value)).toEqual(['low', 'medium', 'high']);
+    expect(choice('Medium').checked).toBe(true);
+    for (const [name, value] of [['High', 'high'], ['Low', 'low']]) {
+      fireEvent.click(choice(name));
+      expect(graphics()).toBe(value);
+    }
+    cleanup();
+    await openMenu();
+    expect(graphics()).toBe('low');
+    press(/Options/);
+    expect(choice('Low').checked).toBe(true);
+  });
+
+  it('fall back to Medium graphics when the saved value makes no sense', async () => {
+    localStorage.setItem('ball-brick.graphics.v1', 'ultra');
+    await openMenu();
+    expect((game.view as ArcadeView).getGraphics()).toBe('medium');
+  });
+
   it('silence every sound when sound is off, and play again when it is back on', async () => {
     await openMenu();
     press(/Options/);
@@ -359,12 +431,39 @@ describe('options', () => {
     const whenMuted = notes;
     press('Done');
     await play();
-    act(() => { callbacks().onSound('brick'); callbacks().onSound('level'); });
+    act(() => { callbacks().onSound('glass'); callbacks().onSound('level'); });
     press('Pause game');
     expect(notes).toBe(whenMuted);
     press(/Sound & options/);
     fireEvent.click(screen.getByRole('switch', { name: 'Sound effects' }));
     expect(notes).toBeGreaterThan(whenMuted);
+  });
+});
+
+describe('slow motion after the boss', () => {
+  const win = () => act(async () => { callbacks().onSlowMotion?.(900); callbacks().onGameOver('won'); });
+
+  it('is over before the result shows, while the score is saved at once', async () => {
+    await openMenu();
+    await play();
+    useFakeTimeouts();
+    await win();
+    expect(finishes()).toHaveLength(1);
+    pass(850);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    pass(100);
+    expect(screen.getByRole('dialog')).toBeTruthy();
+  });
+
+  it('can be left with Escape, and does not delay the next result', async () => {
+    await openMenu();
+    await play();
+    await win();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(button(/Play game/)).toBeTruthy();
+    await play();
+    await act(async () => { callbacks().onGameOver('lost'); });
+    expect(screen.getByRole('dialog')).toBeTruthy();
   });
 });
 

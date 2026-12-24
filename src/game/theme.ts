@@ -62,6 +62,11 @@ const THEMES: LevelTheme[] = [
   },
 ];
 
+/** Rows of glass and stone take turns. */
+export function rowSurface(row: number): 'glass' | 'stone' {
+  return row % 2 === 0 ? 'glass' : 'stone';
+}
+
 export function themeForLevel(level: number): LevelTheme {
   return THEMES[(level - 1) % THEMES.length];
 }
