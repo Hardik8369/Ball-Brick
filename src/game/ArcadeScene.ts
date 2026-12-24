@@ -104,6 +104,9 @@ const FULL_SCREEN_VIEW: ArcadeView = {
   getGraphics: () => DEFAULT_GRAPHICS,
 };
 
+/** For this long after a new level appears, a click or key press still belongs to the last one. */
+const LEFTOVER_PRESS_MS = 500;
+
 export class ArcadeScene {
   private readonly scene = new THREE.Scene();
   private readonly camera: THREE.PerspectiveCamera;
@@ -168,6 +171,10 @@ export class ArcadeScene {
   private readonly endsAt: Record<TimedPowerUp, number> = { wide: 0, slow: 0, fire: 0, laser: 0, small: 0 };
   /** Multi-ball was caught while the ball waited on the bat, so it splits when it is launched. */
   private splitOnLaunch = false;
+  /** A new level stands still until its first launch. Holds how long each power-up has left. */
+  private heldTimers: Record<TimedPowerUp, number> | null = null;
+  /** When presses start to count in a new level, or Infinity while the page still celebrates the last one. */
+  private pressesCountFrom = 0;
   private pausedAt = 0;
   private paddleTargetX = 0;
   private leftPressed = false;
@@ -246,6 +253,8 @@ export class ArcadeScene {
     this.lives = settings.lives;
     this.level = 1;
     TIMED_POWER_UPS.forEach(kind => { this.endsAt[kind] = 0; });
+    this.heldTimers = null;
+    this.pressesCountFrom = 0;
     this.pausedAt = 0;
     this.paddle!.scale.x = settings.paddleScale;
     this.createBricks();
@@ -293,6 +302,7 @@ export class ArcadeScene {
       TIMED_POWER_UPS.forEach(kind => { if (this.endsAt[kind]) this.endsAt[kind] += pausedDuration; });
       this.pausedAt = 0;
     }
+    if (this.pressesCountFrom === Infinity) this.pressesCountFrom = performance.now() + LEFTOVER_PRESS_MS;
     this.playing = true;
   }
 
@@ -564,11 +574,16 @@ export class ArcadeScene {
     this.rightPressed = direction === 1;
   }
 
+  /** A press from the last level must not launch the ball of the next. That includes a key that is still held down. */
+  private isLeftover(event: KeyboardEvent | PointerEvent): boolean {
+    return this.heldTimers !== null && (('repeat' in event && event.repeat) || performance.now() < this.pressesCountFrom);
+  }
+
   private onKeyDown = (event: KeyboardEvent): void => {
     // Leave keyboard navigation of the page's buttons alone.
     if (event.key === 'Tab') return;
     if ((event.key === 'Enter' || event.key === ' ') && event.target instanceof Element && event.target.closest('button')) return;
-    if (this.playing && !this.ballInFlight && event.key !== 'Escape' && event.key !== 'Shift' && event.key !== 'Control' && event.key !== 'Alt') {
+    if (this.playing && !this.ballInFlight && event.key !== 'Escape' && event.key !== 'Shift' && event.key !== 'Control' && event.key !== 'Alt' && !this.isLeftover(event)) {
       this.launchBall();
       event.preventDefault();
       return;
@@ -584,7 +599,7 @@ export class ArcadeScene {
   };
 
   private onPointerDown = (event: PointerEvent): void => {
-    if (!this.playing || this.ballInFlight) return;
+    if (!this.playing || this.ballInFlight || this.isLeftover(event)) return;
     if (event.target instanceof Element && event.target.closest('button')) return;
     this.launchBall();
   };
@@ -662,17 +677,23 @@ export class ArcadeScene {
 
   private step(delta: number, timestamp: number): void {
     if (!this.paddle || !this.playing) return;
+    if (this.heldTimers) {
+      if (!this.ballInFlight) {
+        this.movePaddle(this.paddle, delta);
+        this.placeOnBat(this.balls[0]);
+        // The boss shows itself, but no time passes for it.
+        this.updateBoss(0, timestamp);
+        return;
+      }
+      for (const kind of TIMED_POWER_UPS) this.endsAt[kind] = this.endsAt[kind] && timestamp + this.heldTimers[kind];
+      this.heldTimers = null;
+    }
     this.updatePowerUps(delta, timestamp);
-    const maxPaddleX = this.maxPaddleX();
-    if (this.leftPressed) this.paddleTargetX -= 0.16 * delta;
-    if (this.rightPressed) this.paddleTargetX += 0.16 * delta;
-    this.paddleTargetX = this.clamp(this.paddleTargetX, -maxPaddleX, maxPaddleX);
-    this.paddle.position.x += (this.paddleTargetX - this.paddle.position.x) * Math.min(1, 0.38 * delta);
-    // A paddle that widens beside a wall would otherwise poke through it for a few frames.
-    if (this.hasSideWalls()) this.keepPaddleInside();
+    this.movePaddle(this.paddle, delta);
 
     this.updateBoss(delta, timestamp);
     this.laser.update(delta, this.paddle, this.viewHeight / 2, bullet => this.hitWithBullet(bullet, timestamp));
+    if (this.heldTimers) this.laser.clearBullets();
     if (!this.playing) return;
 
     if (!this.ballInFlight) {
@@ -681,8 +702,19 @@ export class ArcadeScene {
     }
     for (const ball of [...this.balls]) {
       this.moveBall(ball, delta, timestamp);
-      if (!this.playing) return;
+      // The ball may have ended the game, or the level along with all other balls.
+      if (!this.playing || !this.ballInFlight) return;
     }
+  }
+
+  private movePaddle(paddle: THREE.Object3D, delta: number): void {
+    const maxPaddleX = this.maxPaddleX();
+    if (this.leftPressed) this.paddleTargetX -= 0.16 * delta;
+    if (this.rightPressed) this.paddleTargetX += 0.16 * delta;
+    this.paddleTargetX = this.clamp(this.paddleTargetX, -maxPaddleX, maxPaddleX);
+    paddle.position.x += (this.paddleTargetX - paddle.position.x) * Math.min(1, 0.38 * delta);
+    // A paddle that widens beside a wall would otherwise poke through it for a few frames.
+    if (this.hasSideWalls()) this.keepPaddleInside();
   }
 
   private updateBoss(delta: number, timestamp: number): void {
@@ -845,7 +877,7 @@ export class ArcadeScene {
       }
     }
     if (Math.random() < DROP_CHANCE) this.dropPowerUp(brick.position.x, brick.position.y, this.choosePowerUp());
-    if (this.bricks.length === 0) this.nextLevel();
+    if (this.bricks.length === 0) this.nextLevel(timestamp);
   }
 
   private showBreak({ position, material, userData }: Brick): void {
@@ -969,7 +1001,7 @@ export class ArcadeScene {
     if (powerUp) this.scene.remove(powerUp.mesh);
   }
 
-  private nextLevel(): void {
+  private nextLevel(timestamp: number): void {
     this.score += POINTS.level;
     this.callbacks.onScoreChange(this.score);
     if (this.level >= FINAL_LEVEL) {
@@ -983,17 +1015,14 @@ export class ArcadeScene {
     this.removeBricks();
     this.createBricks();
     this.laser.clearBullets();
-    // A bullet can end the level while the ball still waits on the bat.
-    if (!this.ballInFlight) return;
-    const slowFactor = this.endsAt.slow ? SLOW_FACTOR : 1;
-    this.balls.forEach((ball, index) => {
-      const speed = Math.min(MAX_BALL_SPEED, Math.hypot(ball.velocityX, ball.velocityY) / slowFactor + 0.012);
-      const direction = ball.velocityX < 0 ? -1 : 1;
-      // Each ball leaves at its own angle, so no two fly as one.
-      const sideways = 0.48 - index * 0.14;
-      ball.velocityX = direction * speed * sideways * slowFactor;
-      ball.velocityY = Math.sqrt(speed * speed - (speed * sideways) ** 2) * slowFactor;
-    });
+    this.removePowerUps();
+    this.keepOneBall();
+    this.effects.followBalls([], false);
+    this.heldTimers = { ...this.endsAt };
+    for (const kind of TIMED_POWER_UPS) this.heldTimers[kind] -= timestamp;
+    // The page usually pauses the game here, to celebrate.
+    this.pressesCountFrom = this.playing ? performance.now() + LEFTOVER_PRESS_MS : Infinity;
+    this.prepareServe();
   }
 
   private finish(result: SessionResult): void {

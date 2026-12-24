@@ -105,7 +105,7 @@ describe('multi-ball', () => {
     expect(balls()).toHaveLength(3);
   });
 
-  it('continues on separate paths in the next level', () => {
+  it('ends with the level: the next one starts with a single ball', () => {
     begin();
     noDrops();
     game.fly(0, -1, 0, 0.12);
@@ -116,8 +116,8 @@ describe('multi-ball', () => {
     Object.assign(last.position, { x: 0, y: -1.5 });
     frames(3);
     expect(game.state.level).toBe(2);
-    expect(balls()).toHaveLength(3);
-    expect(new Set(balls().map(ball => (ball.velocityX / ball.velocityY).toFixed(3))).size).toBe(3);
+    expect(balls()).toHaveLength(1);
+    expect(game.state.ballInFlight).toBe(false);
   });
 
   it('draws every ball alike and on top of everything else', () => {

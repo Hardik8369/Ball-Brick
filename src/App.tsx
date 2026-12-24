@@ -155,6 +155,8 @@ export function App() {
   const [bricks, setBricks] = useState({ remaining: 0, total: 0 });
   const [timers, setTimers] = useState<Partial<Record<TimedPowerUp, PowerUpTimer>>>({});
   const [ballReady, setBallReady] = useState(false);
+  /** A new level stands still until its first launch, and so do the power-up bars. */
+  const [levelHeld, setLevelHeld] = useState(false);
   const [soundSettings, setSoundSettings] = useState<SoundSettings>(loadSoundSettings);
   const [difficulty, setDifficulty] = useState<Difficulty>(loadDifficulty);
   const [scores, setScores] = useState<HighScore[]>([]);
@@ -350,6 +352,7 @@ export function App() {
         setLevel(nextLevel);
         currentLevel.current = nextLevel;
         setNewLevel(nextLevel);
+        setLevelHeld(nextLevel > 1);
         if (nextLevel > 1) {
           // The game waits while the finished level is celebrated and the next one is announced.
           scene.current?.pause();
@@ -359,7 +362,10 @@ export function App() {
       },
       onPowerUp: notify,
       onPowerUpCollected: () => unlockAchievement('power-hunter'),
-      onBallReady: setBallReady,
+      onBallReady: ready => {
+        setBallReady(ready);
+        if (!ready) setLevelHeld(false);
+      },
       onSound: playSound,
       onBossHealthChange: (current, maximum) => setBossHealth({ current, maximum }),
       onGameOver: result => { void onGameOver(result); },
@@ -508,7 +514,12 @@ export function App() {
     scene.current?.resume();
     setScreen('playing');
   }, [playSound, setScreen]);
-  const onLevelCelebrated = useCallback(() => { if (latestScreen.current === 'levelup') setScreen('resuming'); }, [setScreen]);
+  /** The next level waits for the player to launch, so it needs no countdown. */
+  const onLevelCelebrated = useCallback(() => {
+    if (latestScreen.current !== 'levelup') return;
+    scene.current?.resume();
+    setScreen('playing');
+  }, [setScreen]);
 
   useEffect(() => {
     if (screen !== 'playing' || newLevel === null) return;
@@ -629,7 +640,7 @@ export function App() {
           bricks={bricks}
           boss={bossHealth}
           timers={timers}
-          running={screen === 'playing' && !slowMotionMs}
+          running={screen === 'playing' && !slowMotionMs && !levelHeld}
           canPause={screen === 'playing' || screen === 'resuming'}
           covered={screen === 'paused' || screen === 'levelup'}
           onPause={pauseGame}

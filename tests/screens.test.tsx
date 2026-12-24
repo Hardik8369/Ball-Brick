@@ -467,19 +467,20 @@ describe('slow motion after the boss', () => {
   });
 });
 
-it('holds the game between levels and counts down into the next one', async () => {
+it('holds the game between levels and then shows the next one like the first, without a countdown', async () => {
   await openMenu();
   await play();
   useFakeTimeouts();
-  act(() => { callbacks().onLevelChange(2); });
+  act(() => { callbacks().onLevelChange(2); callbacks().onBallReady(true); });
   expect(game.pause).toHaveBeenCalledTimes(1);
   expect(screen.getByText('Level 1 complete')).toBeTruthy();
   pass(1700);
   expect(screen.queryByText('Level 1 complete')).toBeNull();
-  expect(screen.getAllByText('Sunset Dunes').length).toBeGreaterThan(0);
-  expect(game.resume).not.toHaveBeenCalled();
-  for (let step = 0; step < 3; step += 1) pass(750);
+  expect(document.querySelector('.level-intro')!.textContent).toBe('Level 2Sunset Dunes');
+  expect(screen.queryByRole('timer')).toBeNull();
   expect(game.resume).toHaveBeenCalledTimes(1);
+  pass(1800);
+  expect(screen.getByText('Tap or press a key to launch')).toBeTruthy();
 });
 
 describe('loading screen', () => {

@@ -10,7 +10,7 @@ A colourful 3D brick breaker for desktop web browsers. Clear five themed levels,
 
 ## Features
 
-- **Five levels**, each with its own background and colours. The ball gets faster from level to level, and level 5 adds the Brick Boss.
+- **Five levels**, each with its own background and colours. The ball gets faster from level to level, and level 5 adds the Brick Boss. Every level waits with the ball on your paddle until you launch it.
 - **Three difficulties:**
 
   | | Lives | Paddle | Ball | Boss health |
@@ -43,6 +43,8 @@ A colourful 3D brick breaker for desktop web browsers. Clear five themed levels,
 | Clock | Slow ball | Slows every ball down for 8 seconds. |
 
 Catching a timed power-up again restarts its time, and catching multi-ball again brings you back to three balls. Multi-ball, fireball and laser bat are rarer than the others, and rarest on Expert.
+
+Timed power-ups carry over to the next level, and their time stands still until you launch. Extra balls, bullets and falling symbols do not carry over.
 
 ## The Brick Boss
 

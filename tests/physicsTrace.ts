@@ -26,16 +26,18 @@ export interface PhysicsTrace {
 }
 
 /**
- * Plays levels 1 to 4, or up to the given level, and records the state after every physics step.
- * `physics.fixture.json` holds the traces of the game as it was before its graphics were redone and the boss got smarter.
+ * Plays one level from its launch until it is cleared, and records the state after every physics step.
+ * `physics.fixture.json` holds the traces of levels 1 to 4 of the game as it was before new levels waited for a launch.
+ * In those levels, that game itself matched the one before its graphics were redone.
  */
-export function recordTrace(createGame: (difficulty: Difficulty) => Harness, difficulty: Difficulty, seed: number, lastLevel = 4): PhysicsTrace {
+export function recordTrace(createGame: (difficulty: Difficulty) => Harness, difficulty: Difficulty, seed: number, level: number): PhysicsTrace {
   let value = 0;
   vi.spyOn(Math, 'random').mockImplementation(() => {
     value = (value * 1_664_525 + 1_013_904_223) % 4_294_967_296;
     return value / 4_294_967_296;
   });
   const game = createGame(difficulty);
+  if (level > 1) game.loadLevel(level);
   const scene = game.scene as unknown as SteppedScene;
   // The recorded game knew only these three power-ups, and chose between them like this.
   game.state.choosePowerUp = () => (['wide', 'life', 'slow'] as const)[Math.floor(Math.random() * 3)];
@@ -56,7 +58,8 @@ export function recordTrace(createGame: (difficulty: Difficulty) => Harness, dif
     if (steps % 40 === 0) aim = (Math.random() - 0.5) * 2.1;
     game.state.paddleTargetX = game.state.ball.position.x + aim;
     originalStep(delta, timestamp);
-    if (scene.level > lastLevel) return;
+    // How the next level starts is not part of this one.
+    if (scene.level > level) return;
     const { ball, paddle, velocityX, velocityY, bricks } = game.state;
     const state = [
       delta, timestamp, ball.position.x, ball.position.y, velocityX, velocityY, paddle.position.x, paddle.scale.x,
@@ -70,7 +73,7 @@ export function recordTrace(createGame: (difficulty: Difficulty) => Harness, dif
   };
 
   // The length follows the physics step, not the drawn frame, so slow motion does not change what a step receives.
-  while (steps < MAX_STEPS && scene.level <= lastLevel && game.callbacks.onGameOver.mock.calls.length === 0) {
+  while (steps < MAX_STEPS && scene.level === level && game.callbacks.onGameOver.mock.calls.length === 0) {
     game.frame(FRAME_LENGTHS[steps % FRAME_LENGTHS.length]);
   }
   return { steps, hash: hash.digest('hex'), samples, finalScore: scene.score };
