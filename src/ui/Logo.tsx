@@ -1,20 +1,21 @@
-const DEPTH = [18, 15, 12, 9, 6, 3];
+import type { CSSProperties } from 'react';
 
-function Word({ text, x, y, size, fill, side }: { text: string; x: number; y: number; size: number; fill: string; side: string }) {
-  const shared = { x, fontSize: size, textAnchor: 'middle' as const };
-  return (
-    <g>
-      <text {...shared} y={y + 18} className="logo-outline">{text}</text>
-      <text {...shared} y={y} className="logo-outline">{text}</text>
-      {DEPTH.map(depth => <text {...shared} key={depth} y={y + depth} fill={side}>{text}</text>)}
-      <text {...shared} y={y} fill={fill}>{text}</text>
-    </g>
-  );
-}
+const DEPTHS = [18, 15, 12, 9, 6, 3];
+const SIZE = 186;
 
-export function Logo() {
+/** Letter positions in Lilita One at the logo's size, so that each letter can move on its own. */
+const WORDS = [
+  { fill: 'url(#logo-ball)', side: '#c96a08', y: 170, letters: [['B', 65], ['A', 175.5], ['L', 297.3], ['L', 378.2]] },
+  { fill: 'url(#logo-brick)', side: '#a81c45', y: 340, letters: [['B', 60], ['R', 170.7], ['I', 280.4], ['C', 360.2], ['K', 464.6]] },
+] as const;
+const BADGE_ORDER = 9;
+
+const dropOrder = (order: number) => ({ '--order': order }) as CSSProperties;
+
+/** With `dropIn`, the letters fall into place one after another. */
+export function Logo({ dropIn = false }: { dropIn?: boolean }) {
   return (
-    <svg className="logo" viewBox="0 0 640 400" role="img" aria-label="Ball & Brick">
+    <svg className={`logo ${dropIn ? 'logo-drop-in' : ''}`} viewBox="0 0 640 400" role="img" aria-label="Ball & Brick">
       <defs>
         <linearGradient id="logo-ball" x1="0" y1="0" x2="0" y2="1">
           <stop offset="0.2" stopColor="#ffe98a" />
@@ -32,10 +33,20 @@ export function Logo() {
           <stop offset="1" stopColor="#0f9f86" />
         </radialGradient>
       </defs>
-      <g transform="rotate(-4 320 200)">
-        <Word text="BALL" x={262} y={170} size={186} fill="url(#logo-ball)" side="#c96a08" />
-        <Word text="BRICK" x={320} y={340} size={186} fill="url(#logo-brick)" side="#a81c45" />
-        <g className="logo-badge">
+      <g transform="rotate(-4 320 200)" fontSize={SIZE}>
+        {/* Outlines are drawn first, so that no letter's outline covers its neighbour. */}
+        {['outline', 'face'].map(layer => WORDS.map((word, wordIndex) => word.letters.map(([letter, x], index) => (
+          <g key={`${layer}-${wordIndex}-${index}`} className="logo-letter" style={dropOrder(wordIndex * 4 + index)}>
+            {layer === 'outline' ? <>
+              <text x={x} y={word.y + 18} className="logo-outline">{letter}</text>
+              <text x={x} y={word.y} className="logo-outline">{letter}</text>
+            </> : <>
+              {DEPTHS.map(depth => <text x={x} key={depth} y={word.y + depth} fill={word.side}>{letter}</text>)}
+              <text x={x} y={word.y} fill={word.fill}>{letter}</text>
+            </>}
+          </g>
+        ))))}
+        <g className="logo-letter" style={dropOrder(BADGE_ORDER)}>
           <circle cx="528" cy="112" r="68" fill="#042330" />
           <circle cx="528" cy="106" r="56" fill="url(#logo-badge)" />
           <text x="528" y="136" fontSize="84" textAnchor="middle" fill="#04323a">&amp;</text>

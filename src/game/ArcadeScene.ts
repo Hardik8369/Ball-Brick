@@ -5,12 +5,13 @@ import { COLUMNS, DIFFICULTY_SETTINGS, FINAL_LEVEL, isArmoredBrick, POINTS, rows
 import { Effects } from './Effects';
 import { MenuStage } from './MenuStage';
 import { LAGOON, themeForLevel } from './theme';
-import { addToyLights, createBall, createPaddle, disposeTree, toyBox, toyMaterial } from './toys';
+import { addToyLights, createBall, createBoss, createPaddle, disposeTree, toyBox, toyMaterial } from './toys';
 
 const WIDE_DURATION_MS = 10_000;
 const SLOW_DURATION_MS = 8_000;
 const BRICK_WIDTH = 0.72;
 const BRICK_HEIGHT = 0.34;
+const SHAKE_FRAMES = 14;
 const STARTING_LIVES = 3;
 const MAX_LIVES = 5;
 const SLOW_FACTOR = 0.72;
@@ -56,11 +57,13 @@ export interface ArcadeView {
   /** Pixels the page covers above and below the play field. */
   getInsets: () => { top: number; bottom: number };
   prefersReducedMotion: () => boolean;
+  allowsShake: () => boolean;
 }
 
 const FULL_SCREEN_VIEW: ArcadeView = {
   getInsets: () => ({ top: 0, bottom: 0 }),
   prefersReducedMotion: () => false,
+  allowsShake: () => true,
 };
 
 export class ArcadeScene {
@@ -86,7 +89,9 @@ export class ArcadeScene {
   private readonly brickGeometry = toyBox(BRICK_WIDTH, BRICK_HEIGHT, 0.34, 0.09).translate(0, 0, BALL_DEPTH);
   private readonly brickMaterials = new Map<number, THREE.MeshPhongMaterial>();
   private readonly powerUpGeometry = new THREE.OctahedronGeometry(0.25);
+  private readonly stripeMaterial = new THREE.MeshBasicMaterial({ color: LAGOON.wallStripe });
   private levelBricks = 0;
+  private shakeFrames = 0;
   /** The part of the screen height used by the play field, and where it starts. */
   private viewScale = 1;
   private viewTop = 0;
@@ -136,7 +141,7 @@ export class ArcadeScene {
 
     this.sideWalls.add(new THREE.Mesh(this.wallGeometry, this.wallMaterial), new THREE.Mesh(this.wallGeometry, this.wallMaterial));
     this.sideWalls.children.forEach(wall => {
-      const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.07, 1, 0.02), new THREE.MeshBasicMaterial({ color: LAGOON.wallStripe }));
+      const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.07, 1, 0.02), this.stripeMaterial);
       stripe.position.z = 0.26;
       wall.add(stripe);
     });
@@ -255,6 +260,10 @@ export class ArcadeScene {
     const width = BRICK_WIDTH;
     const height = BRICK_HEIGHT;
     const theme = themeForLevel(this.level);
+    this.panel.material.color.set(theme.field);
+    this.wallMaterial.color.set(theme.wall);
+    this.wallMaterial.emissive.set(theme.wall).multiplyScalar(0.16);
+    this.stripeMaterial.color.set(theme.wallStripe);
     const gapX = 0.11;
     const gapY = 0.17;
     const wallWidth = COLUMNS * width + (COLUMNS - 1) * gapX;
@@ -281,7 +290,7 @@ export class ArcadeScene {
 
     if (this.level === FINAL_LEVEL) {
       const bossHealth = DIFFICULTY_SETTINGS[this.difficulty].bossHealth;
-      const bossBrick = new THREE.Mesh(toyBox(2.35, 0.58, 0.44, 0.16, 4).translate(0, 0, BALL_DEPTH - 0.1), toyMaterial(0xb45cf0));
+      const bossBrick = createBoss(2.35, 0.58, BALL_DEPTH - 0.1);
       bossBrick.position.set(0, Math.min(startY + 0.82, this.viewHeight / 2 - 0.55), 0.1);
       bossBrick.userData.width = 2.35;
       bossBrick.userData.height = 0.58;
@@ -310,8 +319,8 @@ export class ArcadeScene {
   /** Removes a brick from view, freeing only what it does not share with other bricks. */
   private discardBrick(brick: Brick): void {
     this.scene.remove(brick);
-    if (brick.geometry !== this.brickGeometry) brick.geometry.dispose();
-    if (brick.userData.isArmored || brick.userData.isBoss) brick.material.dispose();
+    if (brick.userData.isBoss) disposeTree(brick);
+    else if (brick.userData.isArmored) brick.material.dispose();
   }
 
   private removeBricks(): void {
@@ -530,6 +539,7 @@ export class ArcadeScene {
         // A ball rattling between the boss and the ceiling should not drain its health.
         if (timestamp < Number(brick.userData.nextHitAt ?? 0)) return;
         brick.userData.nextHitAt = timestamp + BOSS_HIT_COOLDOWN_MS;
+        if (this.view.allowsShake() && !this.view.prefersReducedMotion()) this.shakeFrames = SHAKE_FRAMES;
       }
       const health = Number(brick.userData.health ?? 1);
       if (health > 1) {
@@ -542,7 +552,7 @@ export class ArcadeScene {
         this.showPoints(POINTS.damage, this.ball.position.x, brick.position.y);
         this.callbacks.onScoreChange(this.score);
         if (brick.userData.isBoss) this.callbacks.onBossHealthChange(nextHealth, maxHealth);
-        this.callbacks.onSound('brick');
+        this.callbacks.onSound(brick.userData.isBoss ? 'boss' : 'brick');
         return;
       }
       this.effects.breakBrick(brick.position.x, brick.position.y, brick.material.color);
@@ -680,7 +690,6 @@ export class ArcadeScene {
     const direction = this.velocityX < 0 ? -1 : 1;
     this.velocityX = direction * speed * 0.48 * slowFactor;
     this.velocityY = Math.sqrt(speed * speed - (speed * 0.48) ** 2) * slowFactor;
-    this.callbacks.onPowerUp(`Level ${this.level}! Brick wall refreshed.`);
   }
 
   private finish(result: SessionResult): void {
@@ -703,9 +712,19 @@ export class ArcadeScene {
       this.step(delta, timestamp);
       this.effects.followBall(this.ballInFlight && this.ball ? this.ball.position : null);
     }
-    if (!this.pausedAt) this.effects.update(delta);
+    // Effects also finish while the game is paused, so nothing hangs in mid-air.
+    this.effects.update(delta);
+    this.updateShake(delta);
     this.renderer.render(this.scene, this.camera);
   };
+
+  /** Nudges the camera after a boss hit. The game itself does not notice. */
+  private updateShake(delta: number): void {
+    this.shakeFrames = Math.max(0, this.shakeFrames - delta);
+    const strength = 0.07 * this.shakeFrames / SHAKE_FRAMES;
+    this.camera.position.x = Math.sin(this.shakeFrames * 2.1) * strength;
+    this.camera.position.y = Math.cos(this.shakeFrames * 1.7) * strength;
+  }
 
   private clamp(value: number, min: number, max: number): number {
     return Math.max(min, Math.min(max, value));

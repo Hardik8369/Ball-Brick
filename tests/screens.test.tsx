@@ -1,0 +1,284 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { App } from '../src/App';
+import type { ArcadeCallbacks } from '../src/game/ArcadeScene';
+
+const game = vi.hoisted(() => ({
+  callbacks: null as unknown,
+  start: vi.fn<(difficulty: string) => void>(),
+  pause: vi.fn<() => void>(),
+  resume: vi.fn<() => void>(),
+}));
+const callbacks = () => game.callbacks as ArcadeCallbacks;
+
+vi.mock('../src/game/ArcadeScene', () => ({
+  ArcadeScene: class {
+    constructor(_host: HTMLElement, sceneCallbacks: unknown) { game.callbacks = sceneCallbacks; }
+    start(difficulty: string) {
+      game.start(difficulty);
+      callbacks().onScoreChange(0);
+      callbacks().onLevelChange(1);
+    }
+    pause() { game.pause(); }
+    resume() { game.resume(); }
+    hide() {}
+    dispose() {}
+    setTouchDirection() {}
+  },
+}));
+
+interface ApiCall { method: string; path: string; body: { score?: number; result?: string } }
+let calls: ApiCall[];
+/** How many notes the page has played. */
+let notes: number;
+
+const sessions = () => calls.filter(call => call.path === '/api/sessions');
+const finishes = () => calls.filter(call => call.path.endsWith('/finish'));
+const button = (name: string | RegExp) => screen.getByRole('button', { name });
+const press = (name: string | RegExp) => fireEvent.click(button(name));
+const panel = (title: string) => screen.getByRole('dialog', { name: title });
+const inPanel = (title: string, name: string | RegExp) => within(panel(title)).getByRole('button', { name });
+
+beforeEach(() => {
+  calls = [];
+  notes = 0;
+  let sessionCount = 0;
+  localStorage.clear();
+  localStorage.setItem('ball-brick.player-profile.v1', JSON.stringify({ name: 'Tester', age: 30 }));
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit = {}) => {
+    calls.push({ method: init.method ?? 'GET', path: url, body: JSON.parse(String(init.body ?? '{}')) });
+    const body = url === '/api/sessions' ? { id: `session-${sessionCount += 1}` } : url === '/api/scores' ? { scores: [] } : {};
+    return new Response(JSON.stringify(body), { status: 200 });
+  });
+  const parameter = () => ({ setValueAtTime() {}, exponentialRampToValueAtTime() {} });
+  vi.stubGlobal('AudioContext', class {
+    state = 'running';
+    currentTime = 0;
+    destination = {};
+    createGain() { return { gain: parameter(), connect() {} }; }
+    createOscillator() { return { type: '', frequency: parameter(), connect() {}, start() { notes += 1; }, stop() {} }; }
+  });
+});
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  vi.clearAllMocks();
+});
+
+async function openMenu() {
+  vi.useFakeTimers();
+  render(<App />);
+  act(() => { vi.advanceTimersByTime(1500); });
+  vi.useRealTimers();
+  await screen.findByRole('button', { name: /Play game/ });
+}
+async function play() {
+  press(/Play game/);
+  await screen.findByRole('button', { name: 'Pause game' });
+}
+async function playAndPause(score = 700) {
+  await openMenu();
+  await play();
+  await act(async () => { callbacks().onScoreChange(score); });
+  press('Pause game');
+}
+const useFakeTimeouts = () => vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+const pass = (milliseconds: number) => act(() => { vi.advanceTimersByTime(milliseconds); });
+
+describe('countdown after a pause', () => {
+  it('counts 3, 2, 1 and only then lets the game continue', async () => {
+    await playAndPause();
+    useFakeTimeouts();
+    press('Resume game');
+    for (const number of ['3', '2', '1']) {
+      expect(screen.getByRole('timer').textContent).toBe(number);
+      expect(game.resume).not.toHaveBeenCalled();
+      pass(750);
+    }
+    expect(screen.queryByRole('timer')).toBeNull();
+    expect(game.resume).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['pausing again', () => press('Pause game')],
+    ['quitting', () => press('Quit to menu')],
+  ])('is cancelled by %s', async (_name, interrupt) => {
+    await playAndPause();
+    useFakeTimeouts();
+    press('Resume game');
+    pass(1000);
+    interrupt();
+    pass(10_000);
+    expect(screen.queryByRole('timer')).toBeNull();
+    expect(game.resume).not.toHaveBeenCalled();
+  });
+});
+
+describe('confirmations', () => {
+  it('shows the score, level and lives while paused', async () => {
+    await playAndPause(1250);
+    expect(panel('Paused').textContent).toMatch(/1,250.*1\/5/);
+    expect(within(panel('Paused')).getByRole('img', { name: '3 lives' })).toBeTruthy();
+  });
+
+  it.each([
+    ['Restart', 'Restart?'],
+    ['Quit to menu', 'Quit?'],
+  ])('asks before "%s" and does nothing if the player stays', async (name, question) => {
+    await playAndPause();
+    fireEvent.click(inPanel('Paused', name));
+    expect(panel(question).textContent).toContain('700');
+    fireEvent.click(inPanel(question, 'Keep playing'));
+    expect(panel('Paused')).toBeTruthy();
+    expect(finishes()).toHaveLength(0);
+    expect(sessions()).toHaveLength(1);
+    expect(game.start).toHaveBeenCalledTimes(1);
+  });
+
+  it('saves the score before restarting', async () => {
+    await playAndPause();
+    fireEvent.click(inPanel('Paused', 'Restart'));
+    fireEvent.click(inPanel('Restart?', 'Yes, restart'));
+    await waitFor(() => expect(game.start).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(finishes()).toHaveLength(1));
+    expect(finishes()[0]).toMatchObject({ path: '/api/sessions/session-1/finish', body: { score: 700, result: 'abandoned' } });
+    expect(sessions()).toHaveLength(2);
+    await screen.findByRole('button', { name: 'Pause game' });
+  });
+
+  it('saves the score before quitting', async () => {
+    await playAndPause();
+    fireEvent.click(inPanel('Paused', 'Quit to menu'));
+    fireEvent.click(inPanel('Quit?', 'Yes, quit'));
+    await waitFor(() => expect(finishes()).toHaveLength(1));
+    expect(finishes()[0].body).toEqual({ score: 700, result: 'abandoned' });
+    expect(button(/Play game/)).toBeTruthy();
+  });
+});
+
+describe('options', () => {
+  it.each(['Back', 'Done'])('return to the pause panel with "%s"', async name => {
+    await playAndPause();
+    press(/Sound & options/);
+    expect(screen.queryByRole('dialog', { name: 'Paused' })).toBeNull();
+    fireEvent.click(inPanel('Options', name));
+    expect(panel('Paused')).toBeTruthy();
+    expect(game.resume).not.toHaveBeenCalled();
+  });
+
+  it('return to the menu when opened from there', async () => {
+    await openMenu();
+    press(/Options/);
+    fireEvent.click(inPanel('Options', 'Back'));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(button(/Play game/)).toBeTruthy();
+  });
+
+  it('keep the current run untouched when the difficulty changes while paused', async () => {
+    await playAndPause();
+    press(/Sound & options/);
+    fireEvent.click(screen.getByRole('radio', { name: /Expert/ }));
+    expect(localStorage.getItem('ball-brick.difficulty.v1')).toBe('expert');
+    press('Back');
+    expect(panel('Paused').textContent).toContain('700');
+    expect(within(panel('Paused')).getByRole('img', { name: '3 lives' })).toBeTruthy();
+
+    useFakeTimeouts();
+    press('Resume game');
+    for (let step = 0; step < 3; step += 1) pass(750);
+    vi.useRealTimers();
+    expect(game.resume).toHaveBeenCalledTimes(1);
+    expect(game.start.mock.calls).toEqual([['standard']]);
+    expect(sessions()).toHaveLength(1);
+    expect(finishes()).toHaveLength(0);
+
+    press('Quit to menu');
+    await waitFor(() => expect(finishes()).toHaveLength(1));
+    expect(finishes()[0].body.score).toBe(700);
+    await play();
+    expect(game.start).toHaveBeenLastCalledWith('expert');
+  });
+
+  it('apply at once and are remembered on the next visit', async () => {
+    await openMenu();
+    press(/Options/);
+    fireEvent.change(screen.getByRole('slider'), { target: { value: '0.8' } });
+    fireEvent.click(screen.getByRole('switch', { name: 'Screen shake' }));
+    fireEvent.click(screen.getByRole('switch', { name: 'Sound effects' }));
+    cleanup();
+    await openMenu();
+    press(/Options/);
+    expect(screen.getByRole('switch', { name: 'Sound effects' }).getAttribute('aria-checked')).toBe('false');
+    expect(screen.getByRole('switch', { name: 'Screen shake' }).getAttribute('aria-checked')).toBe('false');
+    fireEvent.click(screen.getByRole('switch', { name: 'Sound effects' }));
+    expect((screen.getByRole('slider') as HTMLInputElement).value).toBe('0.8');
+  });
+
+  it('silence every sound when sound is off, and play again when it is back on', async () => {
+    await openMenu();
+    press(/Options/);
+    const toggle = screen.getByRole('switch', { name: 'Sound effects' });
+    fireEvent.click(toggle);
+    const whenMuted = notes;
+    press('Done');
+    await play();
+    act(() => { callbacks().onSound('brick'); callbacks().onSound('level'); });
+    press('Pause game');
+    expect(notes).toBe(whenMuted);
+    press(/Sound & options/);
+    fireEvent.click(screen.getByRole('switch', { name: 'Sound effects' }));
+    expect(notes).toBeGreaterThan(whenMuted);
+  });
+});
+
+it('holds the game between levels and counts down into the next one', async () => {
+  await openMenu();
+  await play();
+  useFakeTimeouts();
+  act(() => { callbacks().onLevelChange(2); });
+  expect(game.pause).toHaveBeenCalledTimes(1);
+  expect(screen.getByText('Level 1 complete')).toBeTruthy();
+  pass(1700);
+  expect(screen.queryByText('Level 1 complete')).toBeNull();
+  expect(screen.getAllByText('Sunset Dunes').length).toBeGreaterThan(0);
+  expect(game.resume).not.toHaveBeenCalled();
+  for (let step = 0; step < 3; step += 1) pass(750);
+  expect(game.resume).toHaveBeenCalledTimes(1);
+});
+
+describe('loading screen', () => {
+  const flush = () => act(async () => { await new Promise(resolve => setImmediate(resolve)); });
+  const progress = () => Number(screen.getByRole('progressbar').getAttribute('aria-valuenow'));
+
+  it('stays until loading has really finished, however long that takes', async () => {
+    let finishFonts!: () => void;
+    const fonts = new Promise<void>(resolve => { finishFonts = resolve; });
+    Object.defineProperty(document, 'fonts', { configurable: true, value: { load: () => fonts } });
+    try {
+      useFakeTimeouts();
+      render(<App />);
+      await vi.waitFor(async () => { await flush(); expect(progress()).toBe(80); });
+      pass(3000);
+      await flush();
+      expect(progress()).toBe(80);
+      expect(screen.queryByRole('button', { name: /Play game/ })).toBeNull();
+      finishFonts();
+      await flush();
+      await flush();
+      expect(button(/Play game/)).toBeTruthy();
+    } finally {
+      Reflect.deleteProperty(document, 'fonts');
+    }
+  });
+
+  it('adds no more than 1.5 seconds when everything is ready', async () => {
+    useFakeTimeouts();
+    render(<App />);
+    await vi.waitFor(async () => { await flush(); expect(progress()).toBe(100); });
+    pass(1500);
+    expect(button(/Play game/)).toBeTruthy();
+  });
+});

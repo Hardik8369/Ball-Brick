@@ -2,7 +2,6 @@
 import { createRoot } from 'react-dom/client';
 import { App } from './App';
 import './ui/fonts.css';
-import './styles.css';
 import './ui/arcade.css';
 
 const root = document.getElementById('root');

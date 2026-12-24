@@ -1,19 +1,35 @@
-﻿import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+﻿import { useCallback, useEffect, useRef, useState, type MouseEvent } from 'react';
 import { createSession, finishSession, getHighScores, updateSessionScore } from './api';
 import type { GameScreen, HighScore, PlayerProfile, SessionResult } from './types';
 import type { ArcadeScene, Difficulty, TimedPowerUp } from './game/ArcadeScene';
 import { SoundEffects } from './game/SoundEffects';
 import type { SoundEffectName, SoundSettings } from './game/SoundEffects';
 import { ACHIEVEMENTS, loadAchievements, saveAchievements } from './game/Achievements';
+import { DIFFICULTY_SETTINGS } from './game/rules';
 import { themeForLevel } from './game/theme';
 import { Backdrop } from './ui/Backdrop';
+import { Countdown, LevelTitle } from './ui/Countdown';
 import { GameHud, type PowerUpTimer } from './ui/GameHud';
 import { Icon } from './ui/Icon';
+import { LoadingScreen } from './ui/LoadingScreen';
 import { MainMenu } from './ui/MainMenu';
+import { prefersReducedMotion } from './ui/motion';
+import { OptionsPanel } from './ui/OptionsPanel';
+import { AchievementsPanel, ExitPanel, LevelComplete, ProfilePanel, ResultPanel, ScoresPanel, type GameResult } from './ui/panels';
+import { PausePanel, type PauseQuestion } from './ui/PausePanel';
 
 const PROFILE_STORAGE_KEY = 'ball-brick.player-profile.v1';
 const SOUND_STORAGE_KEY = 'ball-brick.sound-settings.v1';
 const DIFFICULTY_STORAGE_KEY = 'ball-brick.difficulty.v1';
+const SHAKE_STORAGE_KEY = 'ball-brick.screen-shake.v1';
+/** Long enough to enjoy the loading animation. Real loading may take longer on a slow connection. */
+const MIN_LOADING_MS = 1_400;
+const LOADING_FADE_MS = 450;
+/** A font that is this late should not hold up the game. */
+const FONT_PATIENCE_MS = 4_000;
+const LEVEL_INTRO_MS = 1_800;
+/** Keeps dragging a slider from playing a sound for every step. */
+const TOGGLE_SOUND_GAP_MS = 90;
 /** The server drops sessions it has not heard from for a day. */
 const SESSION_CHECK_IN_MS = 5 * 60_000;
 
@@ -29,8 +45,30 @@ function saveFailure(error: unknown): 'expired' | 'failed' {
   return error instanceof Error && error.message === 'Game session not found.' ? 'expired' : 'failed';
 }
 
-function prefersReducedMotion(): boolean {
-  return typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+function loadScreenShake(): boolean {
+  try {
+    return localStorage.getItem(SHAKE_STORAGE_KEY) !== 'off';
+  } catch {
+    return true;
+  }
+}
+
+function loadProfile(): PlayerProfile | null {
+  try {
+    const value: unknown = JSON.parse(localStorage.getItem(PROFILE_STORAGE_KEY) ?? 'null');
+    return isPlayerProfile(value) ? value : null;
+  } catch {
+    // Continue with an in-memory profile when browser storage is unavailable.
+    return null;
+  }
+}
+
+async function loadFonts(): Promise<void> {
+  if (!('fonts' in document)) return;
+  const fonts = Promise.all([document.fonts.load("1rem 'Lilita One'"), document.fonts.load("1rem 'Nunito'")]);
+  const patience = new Promise(resolve => { window.setTimeout(resolve, FONT_PATIENCE_MS); });
+  // The page falls back to system fonts, so a failure is not a problem.
+  await Promise.race([fonts, patience]).catch(() => undefined);
 }
 
 function loadDifficulty(): Difficulty {
@@ -65,13 +103,7 @@ function isPlayerProfile(value: unknown): value is PlayerProfile {
     typeof candidate.age === 'number' && Number.isInteger(candidate.age) && candidate.age >= 1 && candidate.age <= 120;
 }
 
-interface DialogState {
-  kind: 'options' | 'exit' | 'result';
-  title: string;
-  message: string;
-  score?: number;
-  result?: SessionResult;
-}
+type Dialog = 'options' | 'achievements' | 'scores' | 'exit';
 
 export function App() {
   const sceneHost = useRef<HTMLDivElement>(null);
@@ -79,13 +111,19 @@ export function App() {
   const hud = useRef<HTMLElement>(null);
   const timerId = useRef(0);
   const sound = useRef<SoundEffects | null>(null);
+  const lastToggleSound = useRef(-Infinity);
+  const topScore = useRef<number | null>(null);
+  const currentLevel = useRef(1);
+  const shakeAllowed = useRef(true);
   const sessionId = useRef<string | null>(null);
   const currentScore = useRef(0);
   const scoreQueue = useRef<Promise<void>>(Promise.resolve());
   const [screen, setScreen] = useState<GameScreen>('loading');
+  const [loadProgress, setLoadProgress] = useState(0);
+  const [shownLongEnough, setShownLongEnough] = useState(false);
+  const [showLoading, setShowLoading] = useState(true);
+  const [hasPlayed, setHasPlayed] = useState(false);
   const [profile, setProfile] = useState<PlayerProfile | null>(null);
-  const [profileName, setProfileName] = useState('');
-  const [profileAge, setProfileAge] = useState('');
   const [score, setScore] = useState(0);
   const [lives, setLives] = useState(3);
   const [level, setLevel] = useState(1);
@@ -97,14 +135,22 @@ export function App() {
   const [difficulty, setDifficulty] = useState<Difficulty>(loadDifficulty);
   const [scores, setScores] = useState<HighScore[]>([]);
   const [scoresUnavailable, setScoresUnavailable] = useState(false);
-  const [dialog, setDialog] = useState<DialogState | null>(null);
-  const [showHowToPlay, setShowHowToPlay] = useState(false);
+  const [screenShake, setScreenShake] = useState(loadScreenShake);
+  const [dialog, setDialog] = useState<Dialog | null>(null);
+  const [question, setQuestion] = useState<PauseQuestion | null>(null);
+  const [outcome, setOutcome] = useState<GameResult | null>(null);
+  /** The level to announce while it is new. */
+  const [newLevel, setNewLevel] = useState<number | null>(null);
   const [toast, setToast] = useState('');
   const [unlockedAchievements, setUnlockedAchievements] = useState<string[]>(loadAchievements);
   const unlockedAchievementsRef = useRef(unlockedAchievements);
 
   const notify = useCallback((message: string) => setToast(message), []);
-  const playSound = useCallback((name: SoundEffectName) => sound.current?.play(name), []);
+  const getSound = useCallback(() => {
+    sound.current ??= new SoundEffects(loadSoundSettings());
+    return sound.current;
+  }, []);
+  const playSound = useCallback((name: SoundEffectName) => getSound().play(name), [getSound]);
 
   const unlockAchievement = useCallback((id: string) => {
     if (unlockedAchievementsRef.current.includes(id)) return;
@@ -121,6 +167,7 @@ export function App() {
     try {
       const response = await getHighScores();
       setScores(response.scores.slice(0, 1));
+      topScore.current = response.scores[0]?.score ?? null;
       setScoresUnavailable(false);
     } catch {
       setScoresUnavailable(true);
@@ -162,47 +209,37 @@ export function App() {
 
   const onGameOver = useCallback(async (result: SessionResult) => {
     if (result === 'won') unlockAchievement('campaign-clear');
-    const summary = result === 'won' ? 'Every brick is down. ' : '';
-    const savingDialog: DialogState = {
-      kind: 'result',
+    playSound(result === 'won' ? 'victory' : 'gameOver');
+    const summary = result === 'won' ? 'You cleared every level! ' : '';
+    const finalScore = currentScore.current;
+    const previousBest = topScore.current;
+    const saving: GameResult = {
       result,
-      score: currentScore.current,
-      title: result === 'won' ? 'Beautiful smash!' : 'Good run!',
+      score: finalScore,
+      level: currentLevel.current,
+      best: previousBest,
+      isNewBest: false,
       message: `${summary}Saving your score…`,
     };
+    setQuestion(null);
+    setDialog(null);
+    setNewLevel(null);
     setScreen('over');
-    setDialog(savingDialog);
+    setOutcome(saving);
+    const saved = await closeSession(result);
     const messages: Record<SaveOutcome, string> = {
       saved: 'Your score has been saved to the arcade board.',
       expired: 'This game session expired, so your score could not be saved.',
       failed: 'Your score could not be saved. Check that the game server is running.',
     };
-    const message = summary + messages[await closeSession(result)];
-    // Leave the dialog alone if the player has already moved on.
-    setDialog(current => current === savingDialog ? { ...savingDialog, message } : current);
-  }, [closeSession, unlockAchievement]);
-
-  useEffect(() => {
-    const loadingTimer = window.setTimeout(() => {
-      try {
-        const savedProfile = localStorage.getItem(PROFILE_STORAGE_KEY);
-        if (savedProfile) {
-          const parsed: unknown = JSON.parse(savedProfile);
-          if (isPlayerProfile(parsed)) {
-            setProfile(parsed);
-            setProfileName(parsed.name);
-            setProfileAge(String(parsed.age));
-            setScreen('menu');
-            return;
-          }
-        }
-      } catch {
-        // Continue with an in-memory profile when browser storage is unavailable.
-      }
-      setScreen('profile');
-    }, 1500);
-    return () => window.clearTimeout(loadingTimer);
-  }, []);
+    // Leave the panel alone if the player has already moved on.
+    setOutcome(current => current === saving ? {
+      ...saving,
+      best: topScore.current,
+      isNewBest: saved === 'saved' && finalScore > (previousBest ?? 0),
+      message: summary + messages[saved],
+    } : current);
+  }, [closeSession, playSound, unlockAchievement]);
 
   useEffect(() => () => {
     scene.current?.dispose();
@@ -236,7 +273,16 @@ export function App() {
     }
   }, [difficulty]);
 
-  const inGame = screen === 'playing' || screen === 'paused';
+  useEffect(() => {
+    shakeAllowed.current = screenShake;
+    try {
+      localStorage.setItem(SHAKE_STORAGE_KEY, screenShake ? 'on' : 'off');
+    } catch {
+      // The setting still applies for this visit.
+    }
+  }, [screenShake]);
+
+  const inGame = screen === 'playing' || screen === 'paused' || screen === 'resuming' || screen === 'levelup';
   useEffect(() => {
     if (!inGame) return;
     // A paused game sends no score updates, so check in to keep its session alive.
@@ -248,15 +294,23 @@ export function App() {
   }, [inGame]);
 
   /** Loads the 3D scene once. It draws the menu background as well as the game. */
-  const prepareScene = useCallback(async () => {
+  const prepareScene = useCallback(async (onDownloaded?: () => void) => {
     if (scene.current) return;
     const { ArcadeScene: Scene } = await import('./game/ArcadeScene');
+    onDownloaded?.();
     if (scene.current || !sceneHost.current) return;
     scene.current = new Scene(sceneHost.current, {
       onScoreChange,
       onLivesChange: setLives,
       onLevelChange: nextLevel => {
         setLevel(nextLevel);
+        currentLevel.current = nextLevel;
+        setNewLevel(nextLevel);
+        if (nextLevel > 1) {
+          // The game waits while the finished level is celebrated and the next one is announced.
+          scene.current?.pause();
+          setScreen('levelup');
+        }
         if (nextLevel >= 3) unlockAchievement('level-three');
       },
       onPowerUp: notify,
@@ -280,139 +334,154 @@ export function App() {
         return { top: bar.bottom + 4 + window.innerHeight * 0.02, bottom: FIELD_BOTTOM_INSET };
       },
       prefersReducedMotion,
+      allowsShake: () => shakeAllowed.current,
     });
   }, [notify, onGameOver, onScoreChange, playSound, unlockAchievement]);
 
   useEffect(() => {
-    if (screen !== 'menu') return;
-    // Without WebGL the menu still works over its painted background. Starting a game reports the problem.
-    prepareScene().catch(() => undefined);
-  }, [prepareScene, screen]);
+    const timer = window.setTimeout(() => setShownLongEnough(true), MIN_LOADING_MS);
+    let cancelled = false;
+    // Each finished piece of work moves the bar by roughly its share of the wait.
+    const advance = (share: number) => { if (!cancelled) setLoadProgress(progress => progress + share); };
+    void Promise.all([
+      loadFonts().then(() => advance(0.2)),
+      // Without WebGL the menu still works over its painted background. Starting a game reports the problem.
+      prepareScene(() => advance(0.5)).then(() => advance(0.3), () => undefined),
+    ]).then(() => { if (!cancelled) setLoadProgress(1); });
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+      setLoadProgress(0);
+    };
+  }, [prepareScene]);
 
-  const startGame = useCallback(async () => {
-    if (screen === 'playing' || screen === 'starting' || screen === 'paused') return;
-    if (!profile) {
-      setScreen('profile');
-      return;
-    }
+  useEffect(() => {
+    if (screen !== 'loading' || !shownLongEnough || loadProgress < 1) return;
+    const savedProfile = loadProfile();
+    setProfile(savedProfile);
+    setScreen(savedProfile ? 'menu' : 'profile');
+  }, [loadProgress, screen, shownLongEnough]);
+
+  const isLoading = screen === 'loading';
+  useEffect(() => {
+    if (isLoading) return;
+    const timer = window.setTimeout(() => setShowLoading(false), LOADING_FADE_MS);
+    return () => window.clearTimeout(timer);
+  }, [isLoading]);
+
+  const beginGame = useCallback(async () => {
     setDialog(null);
+    setQuestion(null);
+    setOutcome(null);
     setScreen('starting');
     try {
-      sound.current ??= new SoundEffects(soundSettings);
-      void sound.current.unlock().catch(() => undefined);
+      void getSound().unlock().catch(() => undefined);
       await prepareScene();
-      const session = await createSession(profile.name);
+      const session = await createSession(profile?.name);
       sessionId.current = session.id;
       scoreQueue.current = Promise.resolve();
       currentScore.current = 0;
       setScore(0);
-      setLives(difficulty === 'casual' ? 4 : difficulty === 'expert' ? 2 : 3);
+      setLives(DIFFICULTY_SETTINGS[difficulty].lives);
       setLevel(1);
       setBallReady(false);
       scene.current?.start(difficulty);
+      setHasPlayed(true);
       setScreen('playing');
     } catch (error) {
+      scene.current?.hide();
       setScreen('menu');
       notify(`Could not start a game. Start the local server first. ${error instanceof Error ? error.message : ''}`);
     }
-  }, [difficulty, notify, prepareScene, profile, screen, soundSettings]);
+  }, [difficulty, getSound, notify, prepareScene, profile]);
 
-  const saveProfile = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    const name = profileName.trim().slice(0, 20);
-    const age = Number(profileAge);
-    if (!name) {
-      notify('Enter a player name to continue.');
+  const startGame = useCallback(async () => {
+    if (screen === 'starting' || inGame) return;
+    if (!profile) {
+      setScreen('profile');
       return;
     }
-    if (!Number.isInteger(age) || age < 1 || age > 120) {
-      notify('Enter an age from 1 to 120.');
-      return;
-    }
+    await beginGame();
+  }, [beginGame, inGame, profile, screen]);
 
-    const nextProfile: PlayerProfile = { name, age };
-    setProfile(nextProfile);
-    setProfileName(name);
-    setProfileAge(String(age));
-    try {
-      localStorage.setItem(PROFILE_STORAGE_KEY, JSON.stringify(nextProfile));
-    } catch {
-      notify('Profile saved for this visit. Browser storage is unavailable.');
-    }
-    setDialog(null);
-    setScreen('menu');
-  };
-
-  const editProfile = () => {
-    if (profile) {
-      setProfileName(profile.name);
-      setProfileAge(String(profile.age));
-    }
-    setDialog(null);
-    setScreen('profile');
-  };
+  const endSession = useCallback(async () => {
+    const messages: Record<SaveOutcome, string> = {
+      saved: 'Session saved.',
+      expired: 'This game session expired, so your score could not be saved.',
+      failed: 'Could not save this session. Check that the game server is running.',
+    };
+    notify(messages[await closeSession('abandoned')]);
+  }, [closeSession, notify]);
 
   const quitToMenu = useCallback(async () => {
-    if (screen === 'playing' || screen === 'paused') {
-      scene.current?.hide();
-      setBallReady(false);
-      setScreen('menu');
-      const messages: Record<SaveOutcome, string> = {
-        saved: 'Session saved.',
-        expired: 'This game session expired, so your score could not be saved.',
-        failed: 'Could not save this session. Check that the game server is running.',
-      };
-      notify(messages[await closeSession('abandoned')]);
-      return;
-    }
-    if (screen === 'over') {
-      scene.current?.hide();
-      setBallReady(false);
-      setDialog(null);
-      setScreen('menu');
-    }
-  }, [closeSession, notify, screen]);
+    if (!inGame && screen !== 'over') return;
+    scene.current?.hide();
+    setBallReady(false);
+    setQuestion(null);
+    setOutcome(null);
+    setScreen('menu');
+    if (inGame) await endSession();
+  }, [endSession, inGame, screen]);
+
+  const restartGame = useCallback(async () => {
+    if (screen !== 'paused') return;
+    // Closing takes the old session and score with it at once, so both can run side by side.
+    const saving = endSession();
+    await beginGame();
+    await saving;
+  }, [beginGame, endSession, screen]);
 
   const pauseGame = useCallback(() => {
-    if (screen !== 'playing') return;
+    if (screen !== 'playing' && screen !== 'resuming') return;
     scene.current?.pause();
     setScreen('paused');
   }, [screen]);
 
   const resumeGame = useCallback(() => {
     if (screen !== 'paused') return;
+    setQuestion(null);
+    setScreen('resuming');
+  }, [screen]);
+
+  const onCountdownTick = useCallback(() => playSound('count'), [playSound]);
+  const onCountdownDone = useCallback(() => {
+    playSound('go');
+    setNewLevel(null);
     scene.current?.resume();
     setScreen('playing');
-  }, [screen]);
+  }, [playSound]);
+  const onLevelCelebrated = useCallback(() => setScreen(current => current === 'levelup' ? 'resuming' : current), []);
+
+  useEffect(() => {
+    if (screen !== 'playing' || newLevel === null) return;
+    const timer = window.setTimeout(() => setNewLevel(null), LEVEL_INTRO_MS);
+    return () => window.clearTimeout(timer);
+  }, [newLevel, screen]);
 
   useEffect(() => {
     const onEscape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
-      if (dialog && dialog.kind !== 'result') {
-        setDialog(null);
-      } else if (screen === 'playing') {
-        pauseGame();
-      } else if (screen === 'paused') {
-        resumeGame();
-      } else if (screen === 'over') {
-        void quitToMenu();
-      } else if (screen === 'menu') {
-        setDialog({
-          kind: 'exit',
-          title: 'Exit the game?',
-          message: 'Browsers do not let a page close a tab it did not open. You can close this tab to leave.',
-        });
-      }
+      if (dialog) setDialog(null);
+      else if (question) setQuestion(null);
+      else if (screen === 'playing' || screen === 'resuming') pauseGame();
+      else if (screen === 'paused') resumeGame();
+      else if (screen === 'over') void quitToMenu();
+      else if (screen === 'profile' && profile) setScreen('menu');
+      else if (screen === 'menu') setDialog('exit');
     };
     window.addEventListener('keydown', onEscape);
     return () => window.removeEventListener('keydown', onEscape);
-  }, [dialog, pauseGame, quitToMenu, resumeGame, screen]);
+  }, [dialog, pauseGame, profile, question, quitToMenu, resumeGame, screen]);
 
-  const requestExit = () => setDialog({
-    kind: 'exit',
-    title: 'Exit the game?',
-    message: 'Browsers do not let a page close a tab it did not open. You can close this tab to leave.',
-  });
+  const saveProfile = (nextProfile: PlayerProfile) => {
+    setProfile(nextProfile);
+    try {
+      localStorage.setItem(PROFILE_STORAGE_KEY, JSON.stringify(nextProfile));
+    } catch {
+      notify('Profile saved for this visit. Browser storage is unavailable.');
+    }
+    setScreen('menu');
+  };
 
   const closeTab = () => {
     window.close();
@@ -420,110 +489,79 @@ export function App() {
     notify('If the tab stayed open, close it from your browser.');
   };
 
+  const playToggleSound = () => {
+    const now = performance.now();
+    if (now - lastToggleSound.current < TOGGLE_SOUND_GAP_MS) return;
+    lastToggleSound.current = now;
+    playSound('toggle');
+  };
+
+  const changeSound = (settings: SoundSettings) => {
+    setSoundSettings(settings);
+    // Applied at once, so the sound below already has the new volume.
+    getSound().configure(settings);
+    playToggleSound();
+  };
+
+  const playButtonSound = (event: MouseEvent) => {
+    const button = event.target instanceof Element ? event.target.closest('button') : null;
+    if (button && !button.closest('[data-own-sound], [data-game-control]')) playSound('button');
+  };
+
   const gameVisible = inGame || screen === 'starting';
+  const fieldVisible = gameVisible || screen === 'over';
+  const covered = dialog !== null;
+  const theme = themeForLevel(level);
 
   return (
-    <div className={`app-shell ${gameVisible ? 'in-game' : ''}`}>
-      <Backdrop scene={gameVisible || screen === 'over' ? 'lagoon' : 'menu'} />
+    <div className={`app-shell ${gameVisible ? 'in-game' : ''} ${screen === 'loading' ? 'is-loading' : ''}`} onClickCapture={playButtonSound}>
+      <Backdrop scene={fieldVisible ? theme.id : 'menu'} key={fieldVisible ? theme.id : 'menu'} />
       <div className="scene-layer" ref={sceneHost} aria-hidden="true" />
-
-      {screen === 'loading' && (
-        <div className="loading-screen" role="status" aria-live="polite">
-          <div className="loading-card">
-            <div className="brand-mark loading-mark">B</div>
-            <p className="eyebrow-text">GETTING THINGS READY</p>
-            <h1>Ball <span>&amp;</span> Brick</h1>
-            <div className="loading-track"><span /></div>
-          </div>
-        </div>
-      )}
-
-      {screen === 'profile' && <header className="brand">
-        <div className="brand-mark">B</div>
-        <div className="brand-copy">
-          <p>SMASH YOUR WAY THROUGH</p>
-          <h1>BALL <span>&amp; BRICK</span></h1>
-        </div>
-      </header>}
-
-      {screen === 'profile' && (
-        <main className="profile-card">
-          <div className="profile-mark" aria-hidden="true">✦</div>
-          <p className="eyebrow-text">PLAYER PROFILE</p>
-          <h2>{profile ? 'Update your details' : 'Welcome to the arcade'}</h2>
-          <p className="profile-description">Choose the name that will appear beside your top score.</p>
-          <form className="profile-form" onSubmit={saveProfile}>
-            <label htmlFor="player-name">Player name</label>
-            <input
-              id="player-name"
-              name="playerName"
-              type="text"
-              value={profileName}
-              onChange={event => setProfileName(event.target.value)}
-              maxLength={20}
-              autoComplete="nickname"
-              placeholder="What should we call you?"
-              required
-              autoFocus
-            />
-            <label htmlFor="player-age">Age</label>
-            <input
-              id="player-age"
-              name="playerAge"
-              type="number"
-              value={profileAge}
-              onChange={event => setProfileAge(event.target.value)}
-              min={1}
-              max={120}
-              inputMode="numeric"
-              placeholder="Your age"
-              required
-            />
-            <button className="menu-button play-button profile-submit" type="submit">
-              <span>Continue to game</span><span className="button-arrow">↗</span>
-            </button>
-          </form>
-          <p className="profile-note">We’ll remember this on this device so you won’t need to enter it again.</p>
-        </main>
-      )}
 
       {screen === 'menu' && profile && (
         <MainMenu
           playerName={profile.name}
           difficulty={difficulty}
+          still={showLoading}
+          covered={covered}
           onPlay={() => void startGame()}
-          onOptions={() => {
-            setShowHowToPlay(false);
-            setDialog({ kind: 'options', title: 'Options', message: '' });
-          }}
-          onExit={requestExit}
+          onOptions={() => setDialog('options')}
+          onScores={() => setDialog('scores')}
+          onAwards={() => setDialog('achievements')}
+          onExit={() => setDialog('exit')}
         />
+      )}
+
+      {screen === 'profile' && (
+        <ProfilePanel profile={profile} onSave={saveProfile} onInvalid={notify} onBack={profile ? () => setScreen('menu') : undefined} />
       )}
 
       {gameVisible && (
         <GameHud
           ref={hud}
           level={level}
-          levelName={themeForLevel(level).name}
+          levelName={theme.name}
           score={score}
           lives={lives}
           bricks={bricks}
           boss={bossHealth}
           timers={timers}
-          paused={screen === 'paused'}
-          canPause={screen === 'playing'}
+          running={screen === 'playing'}
+          canPause={screen === 'playing' || screen === 'resuming'}
+          covered={screen === 'paused' || screen === 'levelup'}
           onPause={pauseGame}
           onQuit={() => void quitToMenu()}
         />
       )}
 
-      {screen === 'playing' && ballReady && (
-        <div className="launch-hint" role="status">Tap or press a key to launch</div>
+      {screen === 'playing' && ballReady && (newLevel === null
+        ? <div className="launch-hint" role="status">Tap or press a key to launch</div>
+        : <div className="level-intro"><LevelTitle level={newLevel} name={theme.name} /></div>
       )}
       {screen === 'playing' && (
         <div className="game-shortcut-hint" aria-hidden="true">Press Esc to pause</div>
       )}
-      {screen === 'playing' && (
+      {(screen === 'playing' || screen === 'resuming') && (
         <div className="touch-controls" data-game-control role="group" aria-label="Touch paddle controls">
           {([-1, 1] as const).map(direction => (
             <button
@@ -545,131 +583,51 @@ export function App() {
         </div>
       )}
 
+      {screen === 'levelup' && <LevelComplete level={level - 1} score={score} onDone={onLevelCelebrated} />}
+      {screen === 'resuming' && (
+        <Countdown
+          intro={newLevel === null || newLevel === 1 ? undefined : { level: newLevel, name: theme.name }}
+          onTick={onCountdownTick}
+          onDone={onCountdownDone}
+        />
+      )}
       {screen === 'paused' && !dialog && (
-        <div className="pause-backdrop">
-          <section className="dialog-card pause-card" role="dialog" aria-modal="true" aria-labelledby="pause-title">
-            <p className="dialog-kicker">TAKE YOUR TIME</p>
-            <h2 id="pause-title">Game paused</h2>
-            <p className="dialog-message">You’re on level {level}. Press Esc or select Resume to continue.</p>
-            <div className="pause-actions">
-              <button className="dialog-button dialog-primary" onClick={resumeGame}>Resume game</button>
-              <button className="dialog-button" onClick={() => {
-                setShowHowToPlay(false);
-                setDialog({ kind: 'options', title: 'Options', message: '' });
-              }}>Sound &amp; options</button>
-              <button className="dialog-button" onClick={() => void quitToMenu()}>Quit to menu</button>
-            </div>
-          </section>
-        </div>
+        <PausePanel
+          score={score}
+          level={level}
+          lives={lives}
+          question={question}
+          onAsk={setQuestion}
+          onResume={resumeGame}
+          onOptions={() => setDialog('options')}
+          onRestart={() => void restartGame()}
+          onQuit={() => void quitToMenu()}
+        />
+      )}
+      {screen === 'over' && outcome && (
+        <ResultPanel outcome={outcome} onPlayAgain={() => void startGame()} onMenu={() => void quitToMenu()} />
       )}
 
-      {dialog && (
-        <div className="dialog-backdrop" role="presentation" onMouseDown={event => {
-          // The result dialog holds the only buttons on the game-over screen.
-          if (event.target === event.currentTarget && dialog.kind !== 'result') setDialog(null);
-        }}>
-          <section className="dialog-card" role="dialog" aria-modal="true" aria-labelledby="dialog-title">
-            <p className="dialog-kicker">{dialog.kind === 'options' ? 'GAME SETTINGS' : dialog.kind === 'exit' ? 'SEE YOU NEXT TIME' : dialog.result === 'won' ? 'WALL CLEARED' : 'GAME OVER'}</p>
-            <h2 id="dialog-title">{dialog.title}</h2>
-            {dialog.kind !== 'options' && <p className="dialog-message">{dialog.message}</p>}
-            {dialog.score !== undefined && <div className="dialog-score">{dialog.score.toLocaleString()} points</div>}
-            {dialog.kind === 'options' && (
-              <div className="options-body">
-                <section className="sound-settings" aria-label="Sound settings">
-                  <div className="sound-setting-heading">
-                    <label htmlFor="sound-volume">Sound effects</label>
-                    <span>{soundSettings.muted ? 'Muted' : `${Math.round(soundSettings.volume * 100)}%`}</span>
-                  </div>
-                  <input
-                    id="sound-volume"
-                    type="range"
-                    min="0"
-                    max="1"
-                    step="0.01"
-                    value={soundSettings.volume}
-                    aria-label="Sound effect volume"
-                    onChange={event => setSoundSettings(settings => ({ ...settings, volume: Number(event.target.value) }))}
-                  />
-                  <button
-                    className="mute-button"
-                    aria-pressed={soundSettings.muted}
-                    onClick={() => setSoundSettings(settings => ({ ...settings, muted: !settings.muted }))}
-                  >
-                    {soundSettings.muted ? 'Unmute sounds' : 'Mute sounds'}
-                  </button>
-                </section>
-                <fieldset className="difficulty-settings">
-                  <legend>Difficulty <small>Applies to your next run</small></legend>
-                  <div className="difficulty-options">
-                    {([
-                      ['casual', 'Casual', '4 lives · wider paddle'],
-                      ['standard', 'Standard', '3 lives · balanced'],
-                      ['expert', 'Expert', '2 lives · armored bricks'],
-                    ] as const).map(([value, title, description]) => (
-                      <label className={difficulty === value ? 'difficulty-choice selected' : 'difficulty-choice'} key={value}>
-                        <input type="radio" name="difficulty" value={value} checked={difficulty === value} onChange={() => setDifficulty(value)} />
-                        <span><strong>{title}</strong><small>{description}</small></span>
-                      </label>
-                    ))}
-                  </div>
-                  <p className="difficulty-note">Expert mode also speeds up the ball and strengthens the final boss.</p>
-                </fieldset>
-                <button className="option-toggle" aria-expanded={showHowToPlay} onClick={() => setShowHowToPlay(value => !value)}>
-                  <span><span className="option-icon">⌨</span> How to play</span>
-                  <span className={`option-chevron ${showHowToPlay ? 'expanded' : ''}`}>⌄</span>
-                </button>
-                {showHowToPlay && <p className="option-help">Press any key or tap to launch after a life is ready. Move the paddle with your mouse, drag on touchscreens, use the on-screen arrows, or press the left and right arrow keys. Press Escape or the pause button to pause or resume. Clear five increasingly tough walls and catch falling gems for power-ups.</p>}
-                <section className="achievements-panel" aria-label="Achievements">
-                  <div className="leaderboard-heading"><span>ACHIEVEMENTS</span><span>{unlockedAchievements.length} / {ACHIEVEMENTS.length} UNLOCKED</span></div>
-                  <ul className="achievement-list">
-                    {ACHIEVEMENTS.map(achievement => {
-                      const unlocked = unlockedAchievements.includes(achievement.id);
-                      return <li className={unlocked ? 'achievement-unlocked' : ''} key={achievement.id}>
-                        <span className="achievement-check" aria-hidden="true">{unlocked ? '✓' : '·'}</span>
-                        <span><strong>{achievement.title}</strong><small>{achievement.description}</small></span>
-                        <span className="achievement-state">{unlocked ? 'DONE' : 'LOCKED'}</span>
-                      </li>;
-                    })}
-                  </ul>
-                </section>
-                <section className="leaderboard options-leaderboard" aria-label="Top scores">
-                  <div className="leaderboard-heading"><span>TOP SCORE</span><span>SERVER BOARD</span></div>
-                  <ol>
-                    {scores.length > 0 ? scores.map((entry, index) => (
-                      <li key={`${entry.playedAt}-${index}`}>
-                        <span>{String(index + 1).padStart(2, '0')} &nbsp; {entry.name}</span>
-                        <strong>{entry.score.toLocaleString()}</strong>
-                      </li>
-                    )) : (
-                      <li className="leaderboard-empty">
-                        <span>{scoresUnavailable ? 'Start the local server to load scores.' : 'No scores yet. Set the first record!'}</span>
-                      </li>
-                    )}
-                  </ol>
-                  <p className="leaderboard-note">Shared with players using this game server.</p>
-                </section>
-                {screen === 'menu' && <button className="change-profile-button" onClick={editProfile}>Change player details</button>}
-              </div>
-            )}
-            <div className="dialog-actions">
-              {dialog.kind === 'options' ? (
-                <button className="dialog-button dialog-primary" onClick={() => setDialog(null)}>Done</button>
-              ) : dialog.kind === 'result' ? <>
-                <button className="dialog-button dialog-primary" onClick={() => void startGame()}>Play again</button>
-                <button className="dialog-button" onClick={() => void quitToMenu()}>Main menu</button>
-              </> : dialog.kind === 'exit' ? <>
-                <button className="dialog-button dialog-primary" onClick={() => setDialog(null)}>Stay here</button>
-                <button className="dialog-button" onClick={closeTab}>Close tab</button>
-              </> : (
-                <button className="dialog-button dialog-primary" onClick={() => setDialog(null)}>Got it</button>
-              )}
-            </div>
-          </section>
-        </div>
+      {dialog === 'options' && (
+        <OptionsPanel
+          sound={soundSettings}
+          screenShake={screenShake}
+          difficulty={difficulty}
+          duringGame={screen !== 'menu'}
+          onSoundChange={changeSound}
+          onScreenShakeChange={enabled => { setScreenShake(enabled); playToggleSound(); }}
+          onDifficultyChange={value => { setDifficulty(value); playToggleSound(); }}
+          onEditProfile={() => { setDialog(null); setScreen('profile'); }}
+          onClose={() => setDialog(null)}
+        />
       )}
+      {dialog === 'scores' && <ScoresPanel scores={scores} unavailable={scoresUnavailable} onClose={() => setDialog(null)} />}
+      {dialog === 'achievements' && <AchievementsPanel unlocked={unlockedAchievements} onClose={() => setDialog(null)} />}
+      {dialog === 'exit' && <ExitPanel onStay={() => setDialog(null)} onLeave={closeTab} />}
 
+      {hasPlayed && <div className="curtain" key={fieldVisible ? 'game' : 'menu'} aria-hidden="true" />}
+      {showLoading && <LoadingScreen progress={loadProgress} leaving={screen !== 'loading'} />}
       {toast && <div className={`toast ${toast.length > LONG_MESSAGE_LENGTH ? 'toast-long' : ''}`} role="status" aria-live="polite">{toast}</div>}
     </div>
   );
 }
-

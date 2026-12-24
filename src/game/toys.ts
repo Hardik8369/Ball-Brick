@@ -40,6 +40,23 @@ export function createBall(): THREE.Mesh<THREE.SphereGeometry, THREE.MeshPhongMa
   return ball;
 }
 
+/** The final boss: a grumpy brick. Like the paddle, it is drawn at the given depth. */
+export function createBoss(width: number, height: number, depth: number): THREE.Mesh<RoundedBoxGeometry, THREE.MeshPhongMaterial> {
+  const boss = new THREE.Mesh(toyBox(width, height, 0.44, 0.16, 4).translate(0, 0, depth), toyMaterial(0xb45cf0));
+  const front = depth + 0.22;
+  for (const side of [-1, 1]) {
+    const eye = new THREE.Mesh(new THREE.CircleGeometry(0.12, 20), new THREE.MeshBasicMaterial({ color: 0xffd75a }));
+    eye.position.set(side * 0.34, -0.02, front + 0.01);
+    const pupil = new THREE.Mesh(new THREE.CircleGeometry(0.055, 16), new THREE.MeshBasicMaterial({ color: 0x1c0b33 }));
+    pupil.position.set(side * 0.31, -0.05, front + 0.02);
+    const brow = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.075, 0.03), new THREE.MeshBasicMaterial({ color: 0x3c1466 }));
+    brow.position.set(side * 0.34, 0.12, front + 0.03);
+    brow.rotation.z = side * 0.38;
+    boss.add(eye, pupil, brow);
+  }
+  return boss;
+}
+
 /** The depth moves only the drawing towards the camera, not the mesh itself. */
 export function createPaddle(depth = 0): THREE.Mesh<RoundedBoxGeometry, THREE.MeshPhongMaterial> {
   // The bat is drawn up to the height where the ball bounces.

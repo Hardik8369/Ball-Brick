@@ -1,8 +1,8 @@
 import type { CSSProperties, Ref } from 'react';
 import type { TimedPowerUp } from '../game/ArcadeScene';
+import { Hearts } from './Hearts';
 import { Icon } from './Icon';
 
-const HEART_SLOTS = 5;
 const POWER_UPS = [
   { kind: 'wide', label: 'Wide' },
   { kind: 'slow', label: 'Slow' },
@@ -23,26 +23,25 @@ interface GameHudProps {
   bricks: { remaining: number; total: number };
   boss: { current: number; maximum: number };
   timers: Partial<Record<TimedPowerUp, PowerUpTimer>>;
-  paused: boolean;
+  /** Power-up bars only run down while the game does. */
+  running: boolean;
   canPause: boolean;
+  /** A panel is open on top. */
+  covered: boolean;
   onPause: () => void;
   onQuit: () => void;
 }
 
-export function GameHud({ ref, level, levelName, score, lives, bricks, boss, timers, paused, canPause, onPause, onQuit }: GameHudProps) {
+export function GameHud({ ref, level, levelName, score, lives, bricks, boss, timers, running, canPause, covered, onPause, onQuit }: GameHudProps) {
   const cleared = bricks.total > 0 ? 1 - bricks.remaining / bricks.total : 0;
   const bossShare = boss.maximum > 0 ? Math.max(0, boss.current / boss.maximum) : 0;
   return (
-    <section className={`hud ${paused ? 'hud-paused' : ''}`} aria-label="Game status" ref={ref}>
+    <section className={`hud ${running ? '' : 'hud-waiting'}`} aria-label="Game status" inert={covered} ref={ref}>
       <button className="toy-button toy-coral toy-square hud-quit" aria-label="Quit to menu" onClick={onQuit}><Icon name="home" /></button>
       <div className="hud-panel">
         <div className="hud-level"><small>Level</small><strong>{level}<i>/5</i></strong></div>
         <div className="hud-score"><small>Score</small><strong>{score.toLocaleString('en-US')}</strong></div>
-        <div className="hud-lives" role="img" aria-label={`${lives} ${lives === 1 ? 'life' : 'lives'} left`}>
-          {Array.from({ length: HEART_SLOTS }, (_, index) => (
-            <Icon key={index} name="heart" className={index < lives ? 'heart-full' : 'heart-empty'} />
-          ))}
-        </div>
+        <Hearts lives={lives} />
       </div>
       {/* The button keeps its place while a game is starting or paused, so the bar never shifts. */}
       {canPause
