@@ -20,27 +20,31 @@ afterEach(() => {
 
 /** Plays a recorded game again. Every number in every step has to be the same, down to the last bit. */
 function compare(difficulty: (typeof TRACED_GAMES)[number][0], seed: number, graphics: GraphicsQuality, reducedMotion: boolean) {
-  const onSlowMotion = vi.fn();
-  const trace = recordTrace(chosen => createHarness(chosen, { getGraphics: () => graphics, prefersReducedMotion: () => reducedMotion }, { onSlowMotion }), difficulty, seed);
+  const trace = recordTrace(chosen => createHarness(chosen, { getGraphics: () => graphics, prefersReducedMotion: () => reducedMotion }), difficulty, seed);
   const expected = (before as unknown as Record<string, PhysicsTrace>)[`${difficulty}-${seed}`];
   // The samples come first, because they show where two games part. The hash covers everything.
   expect(trace.samples).toEqual(expected.samples);
   expect(trace).toEqual(expected);
-  expect(onSlowMotion).toHaveBeenCalledTimes(reducedMotion ? 0 : 1);
 }
 
-describe('physics, compared with recordings of the game before its graphics were redone', () => {
-  it('has recordings in which the game goes on after the boss, and one that ends with it', () => {
-    const left = Object.values(before).map(game => game.bossDefeats[0][1]);
-    expect(left.some(count => count > 0)).toBe(true);
-    expect(left).toContain(0);
-  });
-
-  it.each(TRACED_GAMES)('is identical in a whole %s campaign (seed %i)', (difficulty, seed) => {
+describe('the ball in levels 1 to 4, compared with recordings of the old game', () => {
+  it.each(TRACED_GAMES)('is identical on %s (seed %i)', (difficulty, seed) => {
     compare(difficulty, seed, 'medium', false);
   });
 
   it.each([['low', false], ['high', false], ['medium', true]] as const)('is identical with %s graphics, reduced motion: %s', (graphics, reducedMotion) => {
     compare('expert', 7, graphics, reducedMotion);
   });
+});
+
+it('takes the same steps through the boss fight with and without slow motion', () => {
+  const play = (reducedMotion: boolean) => {
+    const onSlowMotion = vi.fn();
+    const trace = recordTrace(chosen => createHarness(chosen, { prefersReducedMotion: () => reducedMotion }, { onSlowMotion }), 'standard', 4, 5);
+    return { trace, slowed: onSlowMotion.mock.calls.length };
+  };
+  const [normal, reduced] = [play(false), play(true)];
+  expect(normal.slowed).toBe(1);
+  expect(reduced.slowed).toBe(0);
+  expect(normal.trace).toEqual(reduced.trace);
 });

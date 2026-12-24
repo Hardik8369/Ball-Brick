@@ -32,6 +32,8 @@ interface SceneInternals {
   powerUps: { kind: PowerUpKind; mesh: TestMesh }[];
   laser: { bullets: TestMesh[]; guns: { visible: boolean; children: TestMesh[] } };
   score: number;
+  endsAt: Record<string, number>;
+  bossFight: { mesh: TestMesh; velocityX: number; stage: number; shielded: boolean; shieldUp: boolean; attacks: { mesh: TestMesh; falling: boolean }[] } | null;
   sideWalls: { visible: boolean; children: TestWall[] };
   level: number;
   lives: number;
@@ -44,6 +46,8 @@ interface SceneInternals {
   removeBricks(): void;
   prepareServe(): void;
   launchBall(): void;
+  damageBrick(brick: TestMesh, x: number, timestamp: number): void;
+  shrinkBat(timestamp: number): void;
   activatePowerUp(kind: PowerUpKind, timestamp: number): void;
   dropPowerUp(x: number, y: number, kind: PowerUpKind): void;
   choosePowerUp(): PowerUpKind;

@@ -5,9 +5,25 @@ export const COLUMNS = 7;
 export const FINAL_LEVEL = 5;
 
 export const DIFFICULTY_SETTINGS: Record<Difficulty, { lives: number; paddleScale: number; speed: number; speedPerLevel: number; extraRows: number; bossHealth: number }> = {
-  casual: { lives: 4, paddleScale: 1.12, speed: 0.112, speedPerLevel: 0.01, extraRows: -1, bossHealth: 6 },
-  standard: { lives: 3, paddleScale: 1, speed: 0.132, speedPerLevel: 0.012, extraRows: 0, bossHealth: 8 },
-  expert: { lives: 2, paddleScale: 0.9, speed: 0.15, speedPerLevel: 0.014, extraRows: 1, bossHealth: 10 },
+  casual: { lives: 4, paddleScale: 1.12, speed: 0.112, speedPerLevel: 0.01, extraRows: -1, bossHealth: 9 },
+  standard: { lives: 3, paddleScale: 1, speed: 0.132, speedPerLevel: 0.012, extraRows: 0, bossHealth: 12 },
+  expert: { lives: 2, paddleScale: 0.9, speed: 0.15, speedPerLevel: 0.014, extraRows: 1, bossHealth: 15 },
+};
+
+export interface BossSettings {
+  /** Its top speed in the first stage. Both speeds are per frame of a 60 Hz screen, like every speed in the game. */
+  speed: number;
+  /** Frames between two attacks in the first stage. */
+  attackEvery: number;
+  attackSpeed: number;
+  /** How many attacks fall together in the last stage. */
+  lastStageAttacks: 1 | 2;
+}
+
+export const BOSS_SETTINGS: Record<Difficulty, BossSettings> = {
+  casual: { speed: 0.012, attackEvery: 480, attackSpeed: 0.04, lastStageAttacks: 1 },
+  standard: { speed: 0.017, attackEvery: 360, attackSpeed: 0.05, lastStageAttacks: 1 },
+  expert: { speed: 0.022, attackEvery: 270, attackSpeed: 0.062, lastStageAttacks: 2 },
 };
 
 export const POINTS = { damage: 50, brick: 100, lifeBonus: 250, level: 500 };

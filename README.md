@@ -6,7 +6,7 @@ A colourful 3D brick breaker for desktop web browsers. Clear five themed levels,
 
 | Gameplay | Pause | Boss level |
 | --- | --- | --- |
-| ![Level 3, Mint Meadow, with part of the wall cleared](docs/screenshots/gameplay.png) | ![Pause panel with Resume, Restart, Options and Quit](docs/screenshots/pause.png) | ![Level 5, with the Brick Boss above the bricks](docs/screenshots/boss.png) |
+| ![Level 3 with three fireballs in play and the laser bat firing](docs/screenshots/gameplay.png) | ![Pause panel with Resume, Restart, Options and Quit](docs/screenshots/pause.png) | ![Level 5, with the angry Brick Boss and a spiked mine falling](docs/screenshots/boss.png) |
 
 ## Features
 
@@ -15,24 +15,42 @@ A colourful 3D brick breaker for desktop web browsers. Clear five themed levels,
 
   | | Lives | Paddle | Ball | Boss health |
   | --- | --- | --- | --- | --- |
-  | Casual | 4 | Wider | Slower | 6 hits |
-  | Standard | 3 | Normal | Normal | 8 hits |
-  | Expert | 2 | Narrower | Faster | 10 hits |
+  | Casual | 4 | Wider | Slower | 9 hits |
+  | Standard | 3 | Normal | Normal | 12 hits |
+  | Expert | 2 | Narrower | Faster | 15 hits |
 
   Casual walls start smaller. Expert adds armoured bricks that take two hits.
-- **Six power-ups** that sometimes fall from broken bricks, each with its own 3D symbol:
-  - Heart: an extra life. With all five lives, it is worth 250 points instead.
-  - Three balls: the ball splits into three. You lose a life only when the last ball is lost.
-  - Flame: for 6 seconds, every ball burns straight through all bricks except the boss.
-  - Bullet: for 8 seconds, two guns on the bat fire by themselves.
-  - Bat with arrows: a wider paddle for 10 seconds.
-  - Clock: a slower ball for 8 seconds.
+- **Six power-ups** that sometimes fall from broken bricks. Several can be active at once. See [Power-ups](#power-ups).
+- **A boss that fights back.** See [The Brick Boss](#the-brick-boss).
 - **Pausing that waits for you:** the game pauses when you switch tab or window, and a 3-2-1 countdown runs before play resumes.
 - **Four achievements** and a top score.
 - **Options** for sound, volume, screen shake, graphics and difficulty, remembered by your browser.
 - **Realistic materials:** a polished metal ball, glass and stone bricks, and armoured bricks that crack. Each material has its own impact sound. A broken brick flashes, pops and shrinks away with a few sparkles.
 - **Graphics:** choose Low, Medium or High in the options. Lower settings run faster on slower computers.
-- **Reduced motion:** the game follows your system's reduced-motion setting, and leaves out the effect of breaking bricks, screen shake and slow motion.
+- **Reduced motion:** the game follows your system's reduced-motion setting, and leaves out the effect of breaking bricks, ball trails, turning symbols, screen shake and slow motion.
+
+## Power-ups
+
+![The six power-up symbols: a heart, three balls, a flame, a bullet, a bat with arrows and a clock](docs/screenshots/powers.png)
+
+| Symbol | Power-up | What it does |
+| --- | --- | --- |
+| Heart | Extra life | Adds a life. With all five lives, it is worth 250 points instead. |
+| Three balls | Multi-ball | Splits the ball into three. You lose a life only when the last ball is lost. |
+| Flame | Fireball | For 6 seconds, every ball burns straight through all bricks. It still bounces off the boss. |
+| Bullet | Laser bat | For 8 seconds, two guns on the paddle fire by themselves. Each bullet hits one brick. |
+| Bat with arrows | Wide paddle | Makes the paddle wider for 10 seconds. |
+| Clock | Slow ball | Slows every ball down for 8 seconds. |
+
+Catching a timed power-up again restarts its time, and catching multi-ball again brings you back to three balls. Multi-ball, fireball and laser bat are rarer than the others, and rarest on Expert.
+
+## The Brick Boss
+
+The boss waits in level 5. It glides from side to side, and gets faster and angrier in three stages as it loses health.
+
+- **Its attack** is a spiked mine. The mine grows under the boss as a warning, then falls slowly. If it hits your paddle, the paddle shrinks for 5 seconds. It never costs a life.
+- **Its shield** protects it at the start of each stage, until the first mine falls.
+- **On Expert**, two mines fall at once in the last stage.
 
 ## Controls
 
@@ -76,7 +94,7 @@ npm test
 npm run typecheck
 ```
 
-The tests cover the game physics, the scoring rules, the screens and the score server. They use a temporary folder, so your saved scores are safe.
+The tests cover the game physics, the power-ups, the boss, the scoring rules, the screens and the score server. They use a temporary folder, so your saved scores are safe.
 
 ## Built with
 

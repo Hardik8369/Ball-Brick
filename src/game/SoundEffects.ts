@@ -1,7 +1,7 @@
 import { createRandom } from './random';
 
 export type SoundEffectName =
-  | 'launch' | 'paddle' | 'wall' | 'glass' | 'stone' | 'metal' | 'boss' | 'bossBreak' | 'powerup' | 'laser' | 'lifeLost' | 'level'
+  | 'launch' | 'paddle' | 'wall' | 'glass' | 'stone' | 'metal' | 'boss' | 'bossBreak' | 'bossWarning' | 'bossAttack' | 'bossRage' | 'shield' | 'batHit' | 'powerup' | 'laser' | 'lifeLost' | 'level'
   | 'button' | 'toggle' | 'count' | 'go' | 'victory' | 'gameOver';
 
 export interface SoundSettings {
@@ -84,6 +84,20 @@ export const SOUNDS: Record<SoundEffectName, Sound> = {
   bossBreak: {
     notes: [{ frequency: 130, slideTo: 38, duration: 0.7, shape: 'sine', gain: 0.5, attack: STRIKE }, ...ring(210, [1, 1.47, 2.41, 3.66, 5.1], 1, 0.15)],
     noises: [{ filter: 'lowpass', frequency: 1300, duration: 0.55, gain: 0.45 }, { filter: 'bandpass', frequency: 2600, sharpness: 0.7, duration: 0.5, delay: 0.12, gain: 0.12 }],
+  },
+  // Two low pulses that rise.
+  bossWarning: { notes: [{ frequency: 110, slideTo: 165, duration: 0.24, shape: 'sawtooth', gain: 0.13 }, { frequency: 130, slideTo: 220, duration: 0.3, delay: 0.32, shape: 'sawtooth', gain: 0.15 }] },
+  bossAttack: { notes: [{ frequency: 420, slideTo: 90, duration: 0.32, shape: 'triangle', gain: 0.2 }] },
+  // A growl.
+  bossRage: {
+    notes: [{ frequency: 95, slideTo: 55, duration: 0.7, shape: 'sawtooth', gain: 0.2 }, { frequency: 143, slideTo: 80, duration: 0.6, shape: 'square', gain: 0.07 }],
+    noises: [{ filter: 'lowpass', frequency: 700, duration: 0.6, gain: 0.3 }],
+  },
+  // A light, high tap: this hit did nothing.
+  shield: { notes: ring(1250, [1, 1.5], 0.12, 0.08) },
+  batHit: {
+    notes: [{ frequency: 240, slideTo: 55, duration: 0.28, shape: 'square', gain: 0.13, attack: STRIKE }],
+    noises: [{ filter: 'lowpass', frequency: 1100, duration: 0.18, gain: 0.35 }],
   },
   powerup: melody([523, 659, 988], 0.06, 0.14, 'sine', 0.24),
   // Short and quiet, because it repeats.

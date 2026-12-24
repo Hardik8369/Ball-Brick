@@ -1,8 +1,9 @@
 ﻿import * as THREE from 'three';
 import type { SessionResult } from '../types';
 import type { SoundEffectName } from './SoundEffects';
-import { COLUMNS, DIFFICULTY_SETTINGS, FINAL_LEVEL, isArmoredBrick, POINTS, rowsForLevel, type Difficulty } from './rules';
+import { BOSS_SETTINGS, COLUMNS, DIFFICULTY_SETTINGS, FINAL_LEVEL, isArmoredBrick, POINTS, rowsForLevel, type Difficulty } from './rules';
 import { Bloom } from './Bloom';
+import { BossFight, createBoss, createMine } from './Boss';
 import type { BreakableSurface } from './BrickBreaks';
 import { Cracks } from './Cracks';
 import { Effects } from './Effects';
@@ -14,10 +15,11 @@ import { MAX_TURN, POWER_UP_KINDS, pickPowerUp, POWER_UPS, PowerSymbols, type Po
 import { SLOW_MOTION_MS, SlowMotion } from './SlowMotion';
 import { createEnvironment, createPanelTexture, richColor, surfaceMaterial } from './surfaces';
 import { LAGOON, rowSurface, themeForLevel, type LevelTheme } from './theme';
-import { addToyLights, createBall, createBoss, createPaddle, disposeTree, setBurning, toyBox } from './toys';
+import { addToyLights, createBall, createPaddle, disposeTree, setBurning, toyBox } from './toys';
 
-export type TimedPowerUp = 'wide' | 'slow' | 'fire' | 'laser';
-const POWER_UP_DURATION_MS: Record<TimedPowerUp, number> = { wide: 10_000, slow: 8_000, fire: 6_000, laser: 8_000 };
+/** `small` is no gift: it is what an attack of the boss does to the bat. */
+export type TimedPowerUp = 'wide' | 'slow' | 'fire' | 'laser' | 'small';
+const POWER_UP_DURATION_MS: Record<TimedPowerUp, number> = { wide: 10_000, slow: 8_000, fire: 6_000, laser: 8_000, small: 5_000 };
 const TIMED_POWER_UPS = Object.keys(POWER_UP_DURATION_MS) as TimedPowerUp[];
 /** Chance that a broken brick drops a power-up. */
 const DROP_CHANCE = 0.2;
@@ -37,6 +39,12 @@ const MAX_LIVES = 5;
 const SLOW_FACTOR = 0.72;
 const MAX_BALL_SPEED = 0.18;
 const BOSS_HIT_COOLDOWN_MS = 250;
+const BOSS_WIDTH = 2.35;
+/** The boss leaves more room beside it than a ball needs. */
+const BOSS_WALL_GAP = 0.6;
+const WIDE_SCALE = 1.5;
+/** What is left of the bat's width after an attack hits it. */
+const SMALL_FACTOR = 0.65;
 /** Wider screens get side walls, so the ball does not spend most of its time beside the bricks. */
 const MAX_PLAY_WIDTH = 8;
 const WALL_THICKNESS = 0.24;
@@ -147,6 +155,7 @@ export class ArcadeScene {
   private viewTop = 0;
   private inGame = false;
   private bricks: Brick[] = [];
+  private bossFight: BossFight | null = null;
   private powerUps: FallingPowerUp[] = [];
   private running = true;
   private playing = false;
@@ -156,7 +165,7 @@ export class ArcadeScene {
   private level = 1;
   private difficulty: Difficulty = 'standard';
   /** When each timed power-up ends, or 0 while it is not active. */
-  private readonly endsAt: Record<TimedPowerUp, number> = { wide: 0, slow: 0, fire: 0, laser: 0 };
+  private readonly endsAt: Record<TimedPowerUp, number> = { wide: 0, slow: 0, fire: 0, laser: 0, small: 0 };
   /** Multi-ball was caught while the ball waited on the bat, so it splits when it is launched. */
   private splitOnLaunch = false;
   private pausedAt = 0;
@@ -266,6 +275,7 @@ export class ArcadeScene {
     this.fieldFrame.visible = false;
     this.bricks.forEach(brick => { brick.visible = false; });
     this.powerUps.forEach(powerUp => { powerUp.mesh.visible = false; });
+    this.endBossFight();
   }
 
   pause(): void {
@@ -368,9 +378,9 @@ export class ArcadeScene {
 
     if (this.level === FINAL_LEVEL) {
       const bossHealth = DIFFICULTY_SETTINGS[this.difficulty].bossHealth;
-      const bossBrick = createBoss(2.35, 0.58, BALL_DEPTH - 0.1);
+      const bossBrick = createBoss(BOSS_WIDTH, 0.58, BALL_DEPTH - 0.1);
       bossBrick.position.set(0, Math.min(startY + 0.82, this.viewHeight / 2 - 0.55), 0.1);
-      bossBrick.userData.width = 2.35;
+      bossBrick.userData.width = BOSS_WIDTH;
       bossBrick.userData.height = 0.58;
       bossBrick.userData.health = bossHealth;
       bossBrick.userData.maxHealth = bossHealth;
@@ -379,6 +389,10 @@ export class ArcadeScene {
       bossBrick.castShadow = true;
       this.scene.add(bossBrick);
       this.bricks.push(bossBrick);
+      this.bossFight = new BossFight(this.scene, bossBrick, BOSS_SETTINGS[this.difficulty], SYMBOL_DEPTH, {
+        onWarning: () => this.callbacks.onSound('bossWarning'),
+        onDrop: () => this.callbacks.onSound('bossAttack'),
+      });
       this.callbacks.onBossHealthChange(bossHealth, bossHealth);
     } else {
       this.callbacks.onBossHealthChange(0, 0);
@@ -440,7 +454,7 @@ export class ArcadeScene {
     const props = new THREE.Group();
     const metal = new THREE.Mesh(this.brickGeometry, surfaceMaterial('metal', 0xffffff));
     metal.receiveShadow = true;
-    props.add(metal, this.cracks.create(), this.laser.guns.clone(), this.laser.createSample(), ...POWER_UP_KINDS.map(kind => this.symbols.create(kind)));
+    props.add(metal, this.cracks.create(), this.laser.guns.clone(), this.laser.createSample(), createMine(), ...POWER_UP_KINDS.map(kind => this.symbols.create(kind)));
     props.traverse(prop => { prop.visible = true; prop.frustumCulled = false; });
     props.scale.setScalar(1e-5);
     props.visible = false;
@@ -455,8 +469,14 @@ export class ArcadeScene {
   }
 
   private removeBricks(): void {
+    this.endBossFight();
     this.bricks.forEach(brick => this.discardBrick(brick));
     this.bricks = [];
+  }
+
+  private endBossFight(): void {
+    this.bossFight?.clearAttacks();
+    this.bossFight = null;
   }
 
   private removePowerUps(): void {
@@ -547,12 +567,6 @@ export class ArcadeScene {
   private onKeyDown = (event: KeyboardEvent): void => {
     // Leave keyboard navigation of the page's buttons alone.
     if (event.key === 'Tab') return;
-    // TEMPORARY: keys 1 to 6 drop each power-up, to try them out.
-    const wanted = (['life', 'multi', 'fire', 'laser', 'wide', 'slow'] as const)[Number(event.key) - 1];
-    if (this.playing && this.paddle && wanted) {
-      this.dropPowerUp(this.paddle.position.x, 0, wanted);
-      return;
-    }
     if ((event.key === 'Enter' || event.key === ' ') && event.target instanceof Element && event.target.closest('button')) return;
     if (this.playing && !this.ballInFlight && event.key !== 'Escape' && event.key !== 'Shift' && event.key !== 'Control' && event.key !== 'Alt') {
       this.launchBall();
@@ -657,6 +671,7 @@ export class ArcadeScene {
     // A paddle that widens beside a wall would otherwise poke through it for a few frames.
     if (this.hasSideWalls()) this.keepPaddleInside();
 
+    this.updateBoss(delta, timestamp);
     this.laser.update(delta, this.paddle, this.viewHeight / 2, bullet => this.hitWithBullet(bullet, timestamp));
     if (!this.playing) return;
 
@@ -668,6 +683,38 @@ export class ArcadeScene {
       this.moveBall(ball, delta, timestamp);
       if (!this.playing) return;
     }
+  }
+
+  private updateBoss(delta: number, timestamp: number): void {
+    if (!this.bossFight || !this.paddle) return;
+    const range = (this.playWidth - BOSS_WIDTH) / 2 - BOSS_WALL_GAP;
+    this.bossFight.update(delta, range, this.ballInFlight, !this.view.prefersReducedMotion());
+    const { position, scale } = this.paddle;
+    for (const attack of [...this.bossFight.attacks]) {
+      if (!attack.falling) continue;
+      const { x, y } = attack.mesh.position;
+      if (y <= position.y + 0.4 && y > position.y - 0.3 && Math.abs(x - position.x) < 0.95 * scale.x + 0.2) {
+        this.bossFight.remove(attack);
+        this.shrinkBat(timestamp);
+      } else if (y < -this.viewHeight / 2 - 0.5) {
+        this.bossFight.remove(attack);
+      }
+    }
+  }
+
+  private shrinkBat(timestamp: number): void {
+    this.endsAt.small = timestamp + POWER_UP_DURATION_MS.small;
+    this.sizeBat();
+    this.callbacks.onTimedPowerUp?.('small', POWER_UP_DURATION_MS.small);
+    this.callbacks.onSound('batHit');
+    this.callbacks.onPowerUp('SMALL BAT!');
+    if (this.view.allowsShake() && !this.view.prefersReducedMotion()) this.shakeFrames = SHAKE_FRAMES;
+  }
+
+  /** A wide bat that gets hit is smaller than a wide one, and wider than a normal one that gets hit. */
+  private sizeBat(): void {
+    const size = this.endsAt.wide ? WIDE_SCALE : DIFFICULTY_SETTINGS[this.difficulty].paddleScale;
+    this.paddle!.scale.x = this.endsAt.small ? size * SMALL_FACTOR : size;
   }
 
   private moveBall(ball: Ball, delta: number, timestamp: number): void {
@@ -712,6 +759,7 @@ export class ArcadeScene {
     this.lives -= 1;
     this.callbacks.onLivesChange(this.lives);
     this.callbacks.onSound('lifeLost');
+    this.bossFight?.clearAttacks();
     if (this.lives <= 0) {
       this.finish('lost');
     } else {
@@ -755,6 +803,11 @@ export class ArcadeScene {
     if (brick.userData.isBoss) {
       // A ball rattling between the boss and the ceiling should not drain its health. Nor should several balls or bullets at once.
       if (timestamp < Number(brick.userData.nextHitAt ?? 0)) return;
+      if (this.bossFight?.shielded) {
+        brick.userData.nextHitAt = timestamp + BOSS_HIT_COOLDOWN_MS;
+        this.callbacks.onSound('shield');
+        return;
+      }
       brick.userData.nextHitAt = timestamp + BOSS_HIT_COOLDOWN_MS;
       if (this.view.allowsShake() && !this.view.prefersReducedMotion()) this.shakeFrames = SHAKE_FRAMES;
     }
@@ -763,15 +816,16 @@ export class ArcadeScene {
       const nextHealth = health - 1;
       brick.userData.health = nextHealth;
       const maxHealth = Number(brick.userData.maxHealth ?? health);
-      const damage = 1 - nextHealth / maxHealth;
-      // The boss darkens with every hit. It never gets pale, so the ball stands out in front of it.
-      if (brick.userData.isBoss) brick.material.color.setHSL(0.77 - damage * 0.08, 0.72, 0.54 - damage * 0.22);
-      else this.cracks.addTo(brick);
+      if (!brick.userData.isBoss) this.cracks.addTo(brick);
       this.score += POINTS.damage;
       this.showPoints(POINTS.damage, x, brick.position.y);
       this.callbacks.onScoreChange(this.score);
       if (brick.userData.isBoss) this.callbacks.onBossHealthChange(nextHealth, maxHealth);
       this.callbacks.onSound(brick.userData.isBoss ? 'boss' : 'metal');
+      if (brick.userData.isBoss && this.bossFight?.onHurt(nextHealth, maxHealth)) {
+        this.callbacks.onSound('bossRage');
+        this.callbacks.onPowerUp(nextHealth > maxHealth / 3 ? 'THE BOSS IS ANGRY!' : 'THE BOSS IS FURIOUS!');
+      }
       return;
     }
     this.showBreak(brick);
@@ -784,6 +838,7 @@ export class ArcadeScene {
     this.callbacks.onSound(brick.userData.isBoss ? 'bossBreak' : brick.userData.surface as BreakableSurface);
     if (brick.userData.isBoss) {
       this.callbacks.onBossHealthChange(0, 0);
+      this.endBossFight();
       if (!this.view.prefersReducedMotion()) {
         this.slowMotion.start();
         this.callbacks.onSlowMotion?.(SLOW_MOTION_MS);
@@ -805,8 +860,9 @@ export class ArcadeScene {
     const offsetY = position.y - brick.position.y;
     const reachX = Number(brick.userData.width) / 2 + radius;
     const reachY = Number(brick.userData.height) / 2 + radius;
-    // The axis that started overlapping most recently is the one that was hit.
-    const enteredXAgo = offsetX * ball.velocityX < 0 ? (reachX - Math.abs(offsetX)) / Math.abs(ball.velocityX) : Infinity;
+    // The axis that started overlapping most recently is the one that was hit. The boss moves too, so what counts is how fast they close in.
+    const closing = brick.userData.isBoss ? ball.velocityX - (this.bossFight?.velocityX ?? 0) : ball.velocityX;
+    const enteredXAgo = offsetX * closing < 0 ? (reachX - Math.abs(offsetX)) / Math.abs(closing) : Infinity;
     const enteredYAgo = offsetY * ball.velocityY < 0 ? (reachY - Math.abs(offsetY)) / Math.abs(ball.velocityY) : Infinity;
     if (enteredXAgo < enteredYAgo) {
       const side = Math.sign(offsetX);
@@ -834,7 +890,7 @@ export class ArcadeScene {
 
   private endPowerUp(kind: TimedPowerUp): void {
     this.endsAt[kind] = 0;
-    if (kind === 'wide') this.paddle!.scale.x = DIFFICULTY_SETTINGS[this.difficulty].paddleScale;
+    if (kind === 'wide' || kind === 'small') this.sizeBat();
     if (kind === 'slow') {
       for (const ball of this.balls) {
         ball.velocityX /= SLOW_FACTOR;
@@ -883,7 +939,6 @@ export class ArcadeScene {
       else this.splitOnLaunch = true;
       return;
     }
-    if (kind === 'wide') this.paddle.scale.x = 1.5;
     if (kind === 'slow' && !this.endsAt.slow) {
       for (const ball of this.balls) {
         ball.velocityX *= SLOW_FACTOR;
@@ -893,6 +948,7 @@ export class ArcadeScene {
     if (kind === 'laser') this.laser.switchOn();
     // Catching one that is already active starts its time again.
     this.endsAt[kind] = timestamp + POWER_UP_DURATION_MS[kind];
+    if (kind === 'wide') this.sizeBat();
     this.callbacks.onTimedPowerUp?.(kind, POWER_UP_DURATION_MS[kind]);
   }
 

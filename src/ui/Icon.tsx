@@ -13,6 +13,7 @@ const SHAPES = {
   wide: <><path d="M9 12h6" strokeWidth="5" /><path d="M5.5 8.5 2.5 12l3 3.5M18.5 8.5l3 3.5-3 3.5" fill="none" /></>,
   fire: <path d="M12 21c-4.6 0-7-3.3-6.5-7.5.2-2.3 1.8-3.5 2-5.5 1.8.8 2.3 2 2.5 3.3C11.3 9.2 11.3 6 12.8 3c1.2 3.6 5.7 6 5.7 11.2 0 4-2.6 6.8-6.5 6.8z" />,
   laser: <><path d="M12 3.5c2 1.6 3 3.6 3 6V17H9V9.5c0-2.4 1-4.4 3-6z" /><path d="M8.5 20h7" /></>,
+  small: <><path d="M10.5 12h3" strokeWidth="5" /><path d="M3 8.5 6.5 12 3 15.5M21 8.5 17.5 12l3.5 3.5" fill="none" /></>,
   slow: <><circle cx="12" cy="13" r="6.5" fill="none" /><path d="M12 9.8V13l2.2 1.6M9.8 3.5h4.4" fill="none" /></>,
   left: <path d="M15 6 8 12l7 6z" />,
   right: <path d="M9 6l7 6-7 6z" />,

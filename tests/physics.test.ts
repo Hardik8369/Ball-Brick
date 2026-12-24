@@ -61,6 +61,8 @@ describe('boss', () => {
     game.loadLevel(5);
     const boss = game.state.bricks.find(brick => brick.userData.isBoss)!;
     game.state.bricks = [boss];
+    // Each stage begins behind a shield, which has tests of its own.
+    game.state.bossFight!.shieldUp = false;
     game.callbacks.onBossHealthChange.mockClear();
     return boss;
   }
@@ -73,14 +75,14 @@ describe('boss', () => {
     const boss = bossOnly();
     game.fly(boss.position.x + x, boss.position.y + y, velocityX, velocityY);
     for (let index = 0; index < 12; index += 1) game.frame();
-    expect(healthChanges()).toEqual([7]);
+    expect(healthChanges()).toEqual([11]);
   });
 
   it('is not drained by a ball rattling between it and the ceiling', () => {
     const boss = bossOnly();
     game.fly(boss.position.x, boss.position.y + 0.5, 0, -0.16);
     for (let index = 0; index < 12; index += 1) game.frame();
-    expect(healthChanges()).toEqual([7]);
+    expect(healthChanges()).toEqual([11]);
   });
 });
 

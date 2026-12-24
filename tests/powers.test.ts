@@ -162,6 +162,7 @@ describe('fireball', () => {
     game.loadLevel(5);
     const boss = game.state.bricks.find(brick => brick.userData.isBoss)!;
     keep(boss);
+    game.state.bossFight!.shieldUp = false;
     catchPower('fire');
     game.fly(3.75, 0, 0.12, 0.05);
     frames(3);
@@ -169,7 +170,7 @@ describe('fireball', () => {
     game.fly(boss.position.x, boss.position.y - 0.6, 0, 0.14);
     frames(3);
     expect(game.state.velocityY).toBeLessThan(0);
-    expect(boss.userData.health).toBe(7);
+    expect(boss.userData.health).toBe(11);
     game.fly(game.state.paddle.position.x, game.state.paddle.position.y + 0.5, 0, -0.14);
     frames(3);
     expect(game.state.velocityY).toBeGreaterThan(0);
@@ -284,6 +285,7 @@ describe('laser bat', () => {
     game.loadLevel(5);
     const boss = game.state.bricks.find(brick => brick.userData.isBoss)!;
     keep(boss);
+    game.state.bossFight!.shieldUp = false;
     boss.position.y = 0;
     game.fly(0, -3, 0, 0.001);
     catchPower('multi');
@@ -292,13 +294,13 @@ describe('laser bat', () => {
     bullets().forEach(bullet => { bullet.position.y = -0.45; });
     balls().forEach((ball, index) => place(ball, index * 0.6 - 0.6, -0.5, 0, 0.12));
     frames(6);
-    expect(boss.userData.health).toBe(7);
+    expect(boss.userData.health).toBe(11);
     // 250 ms later it can be hit again.
     const wait = Math.ceil(250 / FRAME_MS);
     frames(wait, () => balls().forEach(ball => place(ball, 0, -3, 0, 0.001)));
     place(balls()[0], 0, -0.6, 0, 0.12);
     frames(3);
-    expect(boss.userData.health).toBe(6);
+    expect(boss.userData.health).toBe(10);
   });
 
   it('can clear a level while the ball waits on the bat', () => {
@@ -407,7 +409,7 @@ describe('falling symbols', () => {
 describe('all powers together', () => {
   const TIMED = [['wide', 10_000], ['slow', 8_000], ['fire', 6_000], ['laser', 8_000]] as const;
   const active = () => {
-    const { endsAt } = game.state as unknown as { endsAt: Record<string, number> };
+    const { endsAt } = game.state;
     return TIMED.filter(([kind]) => endsAt[kind] > 0).map(([kind]) => kind);
   };
   const hold = () => balls().forEach(ball => place(ball, 0, 0, 0, 0.001));
@@ -519,10 +521,38 @@ describe('all powers together', () => {
   });
 });
 
-// TEMPORARY, like the keys.
-it.each(POWER_UP_KINDS.map((kind, index) => [String(index + 1), kind] as const))('drops a power-up with key %s: %s', (key, kind) => {
-  begin();
-  window.dispatchEvent(new KeyboardEvent('keydown', { key }));
-  expect(game.state.powerUps.map(powerUp => powerUp.kind)).toEqual([kind]);
-  expect(game.state.ballInFlight).toBe(false);
+describe('the number keys', () => {
+  const KEYS = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9'];
+  const pressAll = () => KEYS.forEach(key => ['keydown', 'keyup'].forEach(type => window.dispatchEvent(new KeyboardEvent(type, { key, code: `Digit${key}`, bubbles: true }))));
+  function expectNothing() {
+    expect(game.state.powerUps).toHaveLength(0);
+    expect(game.state.level).toBe(1);
+    expect(game.state.score).toBe(0);
+    expect(game.state.bossFight).toBeNull();
+    expect(balls()).toHaveLength(1);
+    expect(game.callbacks.onPowerUp).not.toHaveBeenCalled();
+    expect(game.callbacks.onLevelChange).toHaveBeenCalledExactlyOnceWith(1);
+  }
+
+  it('never drop a power or skip a level while the ball flies, or while the game is paused', () => {
+    begin();
+    clearField();
+    game.fly(0, 0, 0, 0.01);
+    pressAll();
+    frames(3);
+    expectNothing();
+    game.scene.pause();
+    pressAll();
+    frames(3);
+    expectNothing();
+  });
+
+  it.each(KEYS)('only launch a waiting ball, like any other key: %s', key => {
+    begin();
+    clearField();
+    window.dispatchEvent(new KeyboardEvent('keydown', { key }));
+    expect(game.state.ballInFlight).toBe(true);
+    frames(3);
+    expectNothing();
+  });
 });

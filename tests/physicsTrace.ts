@@ -22,16 +22,14 @@ export interface PhysicsTrace {
   hash: string;
   /** Some of the steps in readable form, to find where two traces part. */
   samples: number[][];
-  /** The step in which the boss was defeated, and how many bricks were left then. */
-  bossDefeats: [step: number, bricksLeft: number][];
   finalScore: number;
 }
 
 /**
- * Plays a whole campaign and records the state after every physics step.
- * `physics.fixture.json` holds the traces of the game as it was before the graphics were redone.
+ * Plays levels 1 to 4, or up to the given level, and records the state after every physics step.
+ * `physics.fixture.json` holds the traces of the game as it was before its graphics were redone and the boss got smarter.
  */
-export function recordTrace(createGame: (difficulty: Difficulty) => Harness, difficulty: Difficulty, seed: number): PhysicsTrace {
+export function recordTrace(createGame: (difficulty: Difficulty) => Harness, difficulty: Difficulty, seed: number, lastLevel = 4): PhysicsTrace {
   let value = 0;
   vi.spyOn(Math, 'random').mockImplementation(() => {
     value = (value * 1_664_525 + 1_013_904_223) % 4_294_967_296;
@@ -44,10 +42,8 @@ export function recordTrace(createGame: (difficulty: Difficulty) => Harness, dif
   const originalStep = scene.step.bind(scene);
   const hash = createHash('sha256');
   const samples: number[][] = [];
-  const bossDefeats: PhysicsTrace['bossDefeats'] = [];
   let steps = 0;
   let aim = 0;
-  let hadBoss = false;
   game.state.lives = 99;
   // A whole number, so adding frame lengths to it never rounds either.
   game.skip(1024 - game.now());
@@ -60,6 +56,7 @@ export function recordTrace(createGame: (difficulty: Difficulty) => Harness, dif
     if (steps % 40 === 0) aim = (Math.random() - 0.5) * 2.1;
     game.state.paddleTargetX = game.state.ball.position.x + aim;
     originalStep(delta, timestamp);
+    if (scene.level > lastLevel) return;
     const { ball, paddle, velocityX, velocityY, bricks } = game.state;
     const state = [
       delta, timestamp, ball.position.x, ball.position.y, velocityX, velocityY, paddle.position.x, paddle.scale.x,
@@ -69,17 +66,14 @@ export function recordTrace(createGame: (difficulty: Difficulty) => Harness, dif
     ];
     hash.update(Buffer.from(new Float64Array(state).buffer));
     if (steps % SAMPLE_EVERY === 0) samples.push(state.slice(0, 12));
-    const hasBoss = bricks.some(brick => brick.userData.isBoss);
-    if (hadBoss && !hasBoss) bossDefeats.push([steps, bricks.length]);
-    hadBoss = hasBoss;
     steps += 1;
   };
 
   // The length follows the physics step, not the drawn frame, so slow motion does not change what a step receives.
-  while (steps < MAX_STEPS && game.callbacks.onGameOver.mock.calls.length === 0) {
+  while (steps < MAX_STEPS && scene.level <= lastLevel && game.callbacks.onGameOver.mock.calls.length === 0) {
     game.frame(FRAME_LENGTHS[steps % FRAME_LENGTHS.length]);
   }
-  return { steps, hash: hash.digest('hex'), samples, bossDefeats, finalScore: scene.score };
+  return { steps, hash: hash.digest('hex'), samples, finalScore: scene.score };
 }
 
 export const TRACED_GAMES = [

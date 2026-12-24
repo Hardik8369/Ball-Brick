@@ -8,6 +8,7 @@ const POWER_UPS = [
   { kind: 'laser', label: 'Laser', icon: 'laser' },
   { kind: 'wide', label: 'Wide', icon: 'wide' },
   { kind: 'slow', label: 'Slow', icon: 'slow' },
+  { kind: 'small', label: 'Small', icon: 'small' },
 ] as const;
 
 /** A running power-up. The id changes on every catch, which restarts its bar. */

@@ -520,18 +520,19 @@ it('shows a bar with its symbol for every running power-up', async () => {
   await openMenu();
   await play();
   const bars = () => [...document.querySelectorAll('.hud-timer')];
-  const start = (kind: 'wide' | 'slow' | 'fire' | 'laser', durationMs: number) => act(() => { callbacks().onTimedPowerUp?.(kind, durationMs); });
+  const start = (kind: 'wide' | 'slow' | 'fire' | 'laser' | 'small', durationMs: number) => act(() => { callbacks().onTimedPowerUp?.(kind, durationMs); });
   expect(bars()).toHaveLength(0);
   start('fire', 6_000);
   start('laser', 8_000);
   start('wide', 10_000);
   start('slow', 8_000);
-  expect(bars().map(bar => bar.textContent)).toEqual(['Fire', 'Laser', 'Wide', 'Slow']);
-  expect(new Set(bars().map(bar => bar.querySelector('.icon')?.innerHTML)).size).toBe(4);
+  start('small', 5_000);
+  expect(bars().map(bar => bar.textContent)).toEqual(['Fire', 'Laser', 'Wide', 'Slow', 'Small']);
+  expect(new Set(bars().map(bar => bar.querySelector('.icon')?.innerHTML)).size).toBe(5);
   // A second catch starts the bar again from full.
   const fill = bars()[0].querySelector('.timer-fill');
   start('fire', 6_000);
   expect(bars()[0].querySelector('.timer-fill')).not.toBe(fill);
   start('fire', 0);
-  expect(bars().map(bar => bar.textContent)).toEqual(['Laser', 'Wide', 'Slow']);
+  expect(bars().map(bar => bar.textContent)).toEqual(['Laser', 'Wide', 'Slow', 'Small']);
 });

@@ -242,9 +242,12 @@ describe('the last hit on the boss', () => {
     const boss = isolate(brick => brick.userData.isBoss === true);
     if (alone) game.state.bricks = [boss];
     boss.userData.health = 2;
+    const ready = () => { Object.assign(game.state.bossFight!, { shieldUp: false, stage: 3 }); };
+    ready();
     hit(boss);
     expect(onSlowMotion).not.toHaveBeenCalled();
     frames(20);
+    ready();
     hit(boss);
     expect(game.state.bricks).not.toContain(boss);
   }

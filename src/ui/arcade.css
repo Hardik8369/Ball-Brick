@@ -283,9 +283,13 @@ button.option-row:hover { background: rgba(2,28,39,.75); }
 .hud-bar > span { position: absolute; inset: 0; background: linear-gradient(#8df5d2, var(--mint) 50%, #14ad89); transform-origin: left; transition: transform .25s ease-out; }
 .hud-bar > b { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; gap: 4px; color: #fff; font-size: .78rem; font-weight: 900; line-height: 1; text-shadow: 0 1px 0 #03202b, 0 0 4px #03202b, 0 0 4px #03202b; white-space: nowrap; }
 .hud-boss > span { background: linear-gradient(#e0aaff, #b45cf0 50%, #8a35c8); }
+/* The marks show where the boss gets angrier. */
+.hud-boss::after { content: ''; position: absolute; inset: 0; background: linear-gradient(90deg, transparent calc(33.33% - 1px), #03202b 0 calc(33.33% + 1px), transparent 0 calc(66.66% - 1px), #03202b 0 calc(66.66% + 1px), transparent 0); }
+.hud-boss > b { z-index: 1; }
 .hud-timer { max-width: 92px; }
 .hud-timer .timer-fill { background: linear-gradient(#ffe88f, #f3a90c); animation: timer-drain var(--duration) linear both; transition: none; }
 .hud-timer .icon { width: 17px; height: 17px; }
+.hud-timer-small .timer-fill { background: linear-gradient(#ff8d8d, #c4152a); }
 .hud-timer-fire .timer-fill { background: linear-gradient(#ffbe7a, #f0620c); }
 .hud-timer-laser .timer-fill { background: linear-gradient(#fff0a0, #e5b400); }
 .hud-timer-wide .timer-fill { background: linear-gradient(#a6f7dd, #14ad89); }
