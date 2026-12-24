@@ -1,10 +1,15 @@
 ﻿import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { createSession, finishSession, getHighScores, updateSessionScore } from './api';
 import type { GameScreen, HighScore, PlayerProfile, SessionResult } from './types';
-import type { ArcadeScene, Difficulty } from './game/ArcadeScene';
+import type { ArcadeScene, Difficulty, TimedPowerUp } from './game/ArcadeScene';
 import { SoundEffects } from './game/SoundEffects';
 import type { SoundEffectName, SoundSettings } from './game/SoundEffects';
 import { ACHIEVEMENTS, loadAchievements, saveAchievements } from './game/Achievements';
+import { themeForLevel } from './game/theme';
+import { Backdrop } from './ui/Backdrop';
+import { GameHud, type PowerUpTimer } from './ui/GameHud';
+import { Icon } from './ui/Icon';
+import { MainMenu } from './ui/MainMenu';
 
 const PROFILE_STORAGE_KEY = 'ball-brick.player-profile.v1';
 const SOUND_STORAGE_KEY = 'ball-brick.sound-settings.v1';
@@ -12,11 +17,20 @@ const DIFFICULTY_STORAGE_KEY = 'ball-brick.difficulty.v1';
 /** The server drops sessions it has not heard from for a day. */
 const SESSION_CHECK_IN_MS = 5 * 60_000;
 
+/** Space kept free under the play field, so the touch buttons fit below the paddle. */
+const FIELD_BOTTOM_INSET = 26;
+/** Longer messages do not fit between the touch buttons on a phone. */
+const LONG_MESSAGE_LENGTH = 45;
+
 type SaveOutcome = 'saved' | 'expired' | 'failed';
 
 /** Matches the error the server sends with a 404 when it no longer has the session. */
 function saveFailure(error: unknown): 'expired' | 'failed' {
   return error instanceof Error && error.message === 'Game session not found.' ? 'expired' : 'failed';
+}
+
+function prefersReducedMotion(): boolean {
+  return typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 }
 
 function loadDifficulty(): Difficulty {
@@ -62,6 +76,8 @@ interface DialogState {
 export function App() {
   const sceneHost = useRef<HTMLDivElement>(null);
   const scene = useRef<ArcadeScene | null>(null);
+  const hud = useRef<HTMLElement>(null);
+  const timerId = useRef(0);
   const sound = useRef<SoundEffects | null>(null);
   const sessionId = useRef<string | null>(null);
   const currentScore = useRef(0);
@@ -74,6 +90,8 @@ export function App() {
   const [lives, setLives] = useState(3);
   const [level, setLevel] = useState(1);
   const [bossHealth, setBossHealth] = useState({ current: 0, maximum: 0 });
+  const [bricks, setBricks] = useState({ remaining: 0, total: 0 });
+  const [timers, setTimers] = useState<Partial<Record<TimedPowerUp, PowerUpTimer>>>({});
   const [ballReady, setBallReady] = useState(false);
   const [soundSettings, setSoundSettings] = useState<SoundSettings>(loadSoundSettings);
   const [difficulty, setDifficulty] = useState<Difficulty>(loadDifficulty);
@@ -229,6 +247,48 @@ export function App() {
     return () => window.clearInterval(timer);
   }, [inGame]);
 
+  /** Loads the 3D scene once. It draws the menu background as well as the game. */
+  const prepareScene = useCallback(async () => {
+    if (scene.current) return;
+    const { ArcadeScene: Scene } = await import('./game/ArcadeScene');
+    if (scene.current || !sceneHost.current) return;
+    scene.current = new Scene(sceneHost.current, {
+      onScoreChange,
+      onLivesChange: setLives,
+      onLevelChange: nextLevel => {
+        setLevel(nextLevel);
+        if (nextLevel >= 3) unlockAchievement('level-three');
+      },
+      onPowerUp: notify,
+      onPowerUpCollected: () => unlockAchievement('power-hunter'),
+      onBallReady: setBallReady,
+      onSound: playSound,
+      onBossHealthChange: (current, maximum) => setBossHealth({ current, maximum }),
+      onGameOver: result => { void onGameOver(result); },
+      onBricksChange: (remaining, total) => setBricks({ remaining, total }),
+      onTimedPowerUp: (kind, durationMs) => {
+        timerId.current += 1;
+        const timer = durationMs > 0 ? { id: timerId.current, durationMs } : undefined;
+        setTimers(current => ({ ...current, [kind]: timer }));
+      },
+    }, {
+      getInsets: () => {
+        const bar = hud.current?.getBoundingClientRect();
+        // On low, wide screens the status panels stand beside the field and cover nothing.
+        if (!bar || bar.height > window.innerHeight / 2) return { top: 0, bottom: 0 };
+        // Leaves room for the rail along the top of the field.
+        return { top: bar.bottom + 4 + window.innerHeight * 0.02, bottom: FIELD_BOTTOM_INSET };
+      },
+      prefersReducedMotion,
+    });
+  }, [notify, onGameOver, onScoreChange, playSound, unlockAchievement]);
+
+  useEffect(() => {
+    if (screen !== 'menu') return;
+    // Without WebGL the menu still works over its painted background. Starting a game reports the problem.
+    prepareScene().catch(() => undefined);
+  }, [prepareScene, screen]);
+
   const startGame = useCallback(async () => {
     if (screen === 'playing' || screen === 'starting' || screen === 'paused') return;
     if (!profile) {
@@ -240,23 +300,7 @@ export function App() {
     try {
       sound.current ??= new SoundEffects(soundSettings);
       void sound.current.unlock().catch(() => undefined);
-      if (!scene.current && sceneHost.current) {
-        const { ArcadeScene: Scene } = await import('./game/ArcadeScene');
-        scene.current = new Scene(sceneHost.current, {
-          onScoreChange,
-          onLivesChange: setLives,
-          onLevelChange: nextLevel => {
-            setLevel(nextLevel);
-            if (nextLevel >= 3) unlockAchievement('level-three');
-          },
-          onPowerUp: notify,
-          onPowerUpCollected: () => unlockAchievement('power-hunter'),
-          onBallReady: setBallReady,
-          onSound: playSound,
-          onBossHealthChange: (current, maximum) => setBossHealth({ current, maximum }),
-          onGameOver: result => { void onGameOver(result); },
-        });
-      }
+      await prepareScene();
       const session = await createSession(profile.name);
       sessionId.current = session.id;
       scoreQueue.current = Promise.resolve();
@@ -271,7 +315,7 @@ export function App() {
       setScreen('menu');
       notify(`Could not start a game. Start the local server first. ${error instanceof Error ? error.message : ''}`);
     }
-  }, [difficulty, notify, onGameOver, onScoreChange, playSound, profile, screen, soundSettings, unlockAchievement]);
+  }, [difficulty, notify, prepareScene, profile, screen, soundSettings]);
 
   const saveProfile = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -376,10 +420,12 @@ export function App() {
     notify('If the tab stayed open, close it from your browser.');
   };
 
+  const gameVisible = inGame || screen === 'starting';
+
   return (
-    <div className={`app-shell ${screen === 'menu' ? 'home-background' : ''}`}>
+    <div className={`app-shell ${gameVisible ? 'in-game' : ''}`}>
+      <Backdrop scene={gameVisible || screen === 'over' ? 'lagoon' : 'menu'} />
       <div className="scene-layer" ref={sceneHost} aria-hidden="true" />
-      <div className="ambient-glow" aria-hidden="true" />
 
       {screen === 'loading' && (
         <div className="loading-screen" role="status" aria-live="polite">
@@ -392,13 +438,13 @@ export function App() {
         </div>
       )}
 
-      <header className={`brand ${screen === 'playing' || screen === 'starting' || screen === 'paused' ? 'brand-hidden' : ''}`}>
+      {screen === 'profile' && <header className="brand">
         <div className="brand-mark">B</div>
         <div className="brand-copy">
           <p>SMASH YOUR WAY THROUGH</p>
           <h1>BALL <span>&amp; BRICK</span></h1>
         </div>
-      </header>
+      </header>}
 
       {screen === 'profile' && (
         <main className="profile-card">
@@ -441,61 +487,47 @@ export function App() {
         </main>
       )}
 
-      {screen === 'menu' && (
-        <main className="menu-card">
-          <div className="eyebrow"><span className="status-dot" /> WELCOME BACK, {profile?.name.toUpperCase()}</div>
-          <h2 className="menu-title">Ready to<br /><span>make a smash?</span></h2>
-          <p className="menu-description">Move your paddle, keep the ball in play, and clear every brick.</p>
-          <p className="difficulty-summary">CURRENT MODE <strong>{difficulty}</strong> <button onClick={() => setDialog({ kind: 'options', title: 'Options', message: '' })}>Change</button></p>
-
-          <div className="menu-actions">
-            <button className="menu-button play-button" onClick={() => void startGame()}>
-              <span className="button-icon">▶</span><span>Play game</span><span className="button-arrow">↗</span>
-            </button>
-            <button className="menu-button secondary-button" onClick={() => {
-              setShowHowToPlay(false);
-              setDialog({ kind: 'options', title: 'Options', message: '' });
-            }}>
-              <span className="button-icon">⚙</span><span>Options</span>
-            </button>
-            <button className="menu-button secondary-button exit-button" onClick={requestExit}>
-              <span className="button-icon">⏻</span><span>Exit game</span>
-            </button>
-          </div>
-
-          <div className="menu-footer"><span>✦</span> Open Options for controls and top scores</div>
-        </main>
+      {screen === 'menu' && profile && (
+        <MainMenu
+          playerName={profile.name}
+          difficulty={difficulty}
+          onPlay={() => void startGame()}
+          onOptions={() => {
+            setShowHowToPlay(false);
+            setDialog({ kind: 'options', title: 'Options', message: '' });
+          }}
+          onExit={requestExit}
+        />
       )}
 
-      {(screen === 'playing' || screen === 'starting' || screen === 'paused') && (
-        <section className="game-hud" aria-label="Game status">
-          <div className="hud-stat"><span className="hud-label">LEVEL</span><strong>{level} / 5</strong></div>
-          <div className="hud-stat"><span className="hud-label">SCORE</span><strong>{String(score).padStart(5, '0')}</strong></div>
-          <div className="hud-stat lives-stat"><span className="hud-label">LIVES</span><strong>{'♥ '.repeat(lives).trim()}{lives < 5 ? ` ${'♡ '.repeat(5 - lives).trim()}` : ''}</strong></div>
-          {screen === 'playing' && <button className="hud-pause" aria-label="Pause game" onClick={pauseGame}>Ⅱ <span>Pause</span></button>}
-          <button className="hud-exit" aria-label="Quit to menu" onClick={() => void quitToMenu()}>← <span>Quit to menu</span></button>
-        </section>
-      )}
-
-      {bossHealth.maximum > 0 && (screen === 'playing' || screen === 'starting' || screen === 'paused') && (
-        <div className="boss-health" role="status" aria-label={`Boss health ${bossHealth.current} of ${bossHealth.maximum}`}>
-          <div><span>BRICK BOSS</span><strong>{bossHealth.current} / {bossHealth.maximum}</strong></div>
-          <div className="boss-health-track"><span style={{ width: `${Math.max(0, bossHealth.current / bossHealth.maximum) * 100}%` }} /></div>
-        </div>
+      {gameVisible && (
+        <GameHud
+          ref={hud}
+          level={level}
+          levelName={themeForLevel(level).name}
+          score={score}
+          lives={lives}
+          bricks={bricks}
+          boss={bossHealth}
+          timers={timers}
+          paused={screen === 'paused'}
+          canPause={screen === 'playing'}
+          onPause={pauseGame}
+          onQuit={() => void quitToMenu()}
+        />
       )}
 
       {screen === 'playing' && ballReady && (
-        <div className="launch-hint" role="status">PRESS ANY KEY OR TAP TO LAUNCH</div>
+        <div className="launch-hint" role="status">Tap or press a key to launch</div>
       )}
       {screen === 'playing' && (
-        <div className="game-shortcut-hint" aria-hidden="true">ESC <span>TO PAUSE</span></div>
+        <div className="game-shortcut-hint" aria-hidden="true">Press Esc to pause</div>
       )}
       {screen === 'playing' && (
         <div className="touch-controls" data-game-control role="group" aria-label="Touch paddle controls">
-          <span className="touch-controls-hint">HOLD TO MOVE</span>
           {([-1, 1] as const).map(direction => (
             <button
-              className="touch-control-button"
+              className="toy-button toy-mint touch-control-button"
               key={direction}
               type="button"
               aria-label={direction < 0 ? 'Move paddle left' : 'Move paddle right'}
@@ -508,7 +540,7 @@ export function App() {
               onPointerUp={() => scene.current?.setTouchDirection(0)}
               onPointerCancel={() => scene.current?.setTouchDirection(0)}
               onLostPointerCapture={() => scene.current?.setTouchDirection(0)}
-            >{direction < 0 ? '‹' : '›'}</button>
+            ><Icon name={direction < 0 ? 'left' : 'right'} /></button>
           ))}
         </div>
       )}
@@ -636,7 +668,7 @@ export function App() {
         </div>
       )}
 
-      {toast && <div className="toast" role="status" aria-live="polite">{toast}</div>}
+      {toast && <div className={`toast ${toast.length > LONG_MESSAGE_LENGTH ? 'toast-long' : ''}`} role="status" aria-live="polite">{toast}</div>}
     </div>
   );
 }

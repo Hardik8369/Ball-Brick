@@ -1,8 +1,6 @@
-﻿@import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700;800&family=Space+Grotesk:wght@500;600;700&display=swap');
-
-:root {
+﻿:root {
   color-scheme: dark;
-  font-family: 'DM Sans', Arial, sans-serif;
+  font-family: 'Nunito', Arial, sans-serif;
   font-synthesis: none;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
@@ -77,10 +75,10 @@ button:focus-visible { outline: 3px solid #ffd095; outline-offset: 3px; }
   color: white;
   background: linear-gradient(145deg, #ffad64, #f04b24);
   box-shadow: 0 10px 34px rgba(255, 91, 42, .27), inset 0 1px 0 rgba(255,255,255,.38);
-  font: 700 1.55rem 'Space Grotesk', sans-serif;
+  font: 700 1.55rem 'Lilita One', sans-serif;
 }
 .brand-copy p { margin: 0 0 2px; color: #ffb77f; font-size: .64rem; font-weight: 800; letter-spacing: .28em; white-space: nowrap; }
-.brand-copy h1 { margin: 0; font: 700 1.75rem/1 'Space Grotesk', sans-serif; letter-spacing: -.06em; white-space: nowrap; }
+.brand-copy h1 { margin: 0; font: 700 1.75rem/1 'Lilita One', sans-serif; letter-spacing: -.06em; white-space: nowrap; }
 .brand-copy h1 span { color: #ff9253; }
 
 .menu-card {
@@ -109,7 +107,7 @@ button:focus-visible { outline: 3px solid #ffd095; outline-offset: 3px; }
 @keyframes card-enter { from { opacity: 0; transform: translate(-50%, -45%) scale(.98); } to { opacity: 1; transform: translate(-50%, -48%) scale(1); } }
 .eyebrow { display: flex; justify-content: center; align-items: center; gap: 9px; margin: 0 0 11px; color: #ffc092; font-size: .63rem; font-weight: 800; letter-spacing: .22em; }
 .status-dot { width: 7px; height: 7px; border-radius: 50%; background: #ff7540; box-shadow: 0 0 13px #ff7540; }
-.menu-title { margin: 0; font: 700 clamp(2.7rem, 6vw, 3.55rem)/.98 'Space Grotesk', sans-serif; letter-spacing: -.075em; text-shadow: 0 6px 35px rgba(0,0,0,.25); }
+.menu-title { margin: 0; font: 700 clamp(2.7rem, 6vw, 3.55rem)/.98 'Lilita One', sans-serif; letter-spacing: -.075em; text-shadow: 0 6px 35px rgba(0,0,0,.25); }
 .menu-title span { color: #ff9a5c; background: linear-gradient(100deg, #ffd095, #ff7040 80%); background-clip: text; -webkit-text-fill-color: transparent; }
 .menu-description { max-width: 360px; margin: 14px auto 21px; color: var(--muted); font-size: .91rem; line-height: 1.6; }
 .difficulty-summary { display: flex; align-items: center; justify-content: center; gap: 9px; margin: -10px 0 16px; color: #858fa3; font-size: .53rem; font-weight: 800; letter-spacing: .14em; }
@@ -173,7 +171,7 @@ button:focus-visible { outline: 3px solid #ffd095; outline-offset: 3px; }
 }
 .hud-stat { display: grid; gap: 2px; min-width: 70px; }
 .hud-label { color: #8994a9; font-size: .55rem; font-weight: 800; letter-spacing: .16em; }
-.hud-stat strong { color: #fff; font: 700 1.08rem 'Space Grotesk', sans-serif; font-variant-numeric: tabular-nums; }
+.hud-stat strong { color: #fff; font: 700 1.08rem 'Lilita One', sans-serif; font-variant-numeric: tabular-nums; }
 .lives-stat strong { color: #ff9272; font-size: .85rem; letter-spacing: .1em; white-space: nowrap; }
 .hud-exit { padding: 9px 12px; border: 1px solid rgba(255,255,255,.1); border-radius: 10px; color: #d7dceb; background: rgba(255,255,255,.06); font-size: .7rem; font-weight: 700; cursor: pointer; }
 .hud-exit:hover { background: rgba(255,255,255,.12); }
@@ -190,9 +188,9 @@ button:focus-visible { outline: 3px solid #ffd095; outline-offset: 3px; }
 .dialog-card { width: min(430px, 100%); padding: 32px; border: 1px solid rgba(255,255,255,.14); border-radius: 25px; background: linear-gradient(150deg, rgba(33,40,58,.98), rgba(12,16,27,.98)); box-shadow: 0 30px 100px rgba(0,0,0,.5), 0 0 60px rgba(255,113,56,.08); text-align: center; animation: dialog-enter .2s ease-out both; }
 @keyframes dialog-enter { from { opacity: 0; transform: translateY(8px) scale(.98); } to { opacity: 1; transform: translateY(0) scale(1); } }
 .dialog-kicker { margin: 0; color: #ffb27e; font-size: .61rem; font-weight: 800; letter-spacing: .22em; }
-.dialog-card h2 { margin: 11px 0 8px; font: 700 clamp(1.9rem, 8vw, 2.5rem)/1 'Space Grotesk', sans-serif; letter-spacing: -.05em; }
+.dialog-card h2 { margin: 11px 0 8px; font: 700 clamp(1.9rem, 8vw, 2.5rem)/1 'Lilita One', sans-serif; letter-spacing: -.05em; }
 .dialog-message { max-width: 330px; margin: 0 auto; color: #aeb7c9; font-size: .88rem; line-height: 1.65; }
-.dialog-score { margin-top: 18px; color: #ffc18d; font: 700 1.55rem 'Space Grotesk', sans-serif; }
+.dialog-score { margin-top: 18px; color: #ffc18d; font: 700 1.55rem 'Lilita One', sans-serif; }
 .dialog-actions { display: flex; justify-content: center; flex-wrap: wrap; gap: 9px; margin-top: 23px; }
 .dialog-button { min-height: 43px; padding: 0 16px; border: 1px solid rgba(255,255,255,.12); border-radius: 11px; color: #f4f6fb; background: rgba(255,255,255,.06); font-size: .78rem; font-weight: 700; cursor: pointer; }
 .dialog-button:hover { background: rgba(255,255,255,.12); }
@@ -204,7 +202,7 @@ button:focus-visible { outline: 3px solid #ffd095; outline-offset: 3px; }
 .loading-card { width: min(400px, calc(100vw - 36px)); padding: 35px; border: 1px solid rgba(255,255,255,.14); border-radius: 24px; background: rgba(14,18,29,.9); box-shadow: 0 30px 100px rgba(0,0,0,.45); text-align: center; }
 .loading-mark { margin: 0 auto 18px; }
 .eyebrow-text { margin: 0 0 5px; color: #ffb77f; font-size: .62rem; font-weight: 800; letter-spacing: .24em; }
-.loading-card h1 { margin: 0 0 22px; font: 700 2rem 'Space Grotesk', sans-serif; }
+.loading-card h1 { margin: 0 0 22px; font: 700 2rem 'Lilita One', sans-serif; }
 .loading-card h1 span { color: #ff9253; }
 .loading-track { height: 7px; overflow: hidden; border-radius: 99px; background: rgba(255,255,255,.1); }
 .loading-track span { display: block; width: 42%; height: 100%; border-radius: inherit; background: linear-gradient(90deg, #f04b24, #ffc06d); box-shadow: 0 0 18px rgba(255,113,56,.6); animation: loading-sweep 1s ease-in-out infinite alternate; }
@@ -327,7 +325,7 @@ button:focus-visible { outline: 3px solid #ffd095; outline-offset: 3px; }
   background: rgba(255,142,79,.1);
   font-size: 1.2rem;
 }
-.profile-card h2 { margin: 5px 0 8px; font: 700 clamp(1.8rem, 6vw, 2.35rem)/1.05 'Space Grotesk', sans-serif; letter-spacing: -.055em; }
+.profile-card h2 { margin: 5px 0 8px; font: 700 clamp(1.8rem, 6vw, 2.35rem)/1.05 'Lilita One', sans-serif; letter-spacing: -.055em; }
 .profile-description { max-width: 340px; margin: 0 auto 20px; color: var(--muted); font-size: .85rem; line-height: 1.6; }
 .profile-form { display: grid; gap: 9px; text-align: left; }
 .profile-form label { margin-top: 4px; color: #d8deea; font-size: .73rem; font-weight: 700; }
@@ -340,7 +338,7 @@ button:focus-visible { outline: 3px solid #ffd095; outline-offset: 3px; }
   outline: none;
   color: #fff;
   background: rgba(5,8,14,.3);
-  font: 500 .86rem 'DM Sans', Arial, sans-serif;
+  font: 500 .86rem 'Nunito', Arial, sans-serif;
   transition: border-color .18s ease, box-shadow .18s ease;
 }
 .profile-form input::placeholder { color: #798398; }
@@ -353,7 +351,7 @@ button:focus-visible { outline: 3px solid #ffd095; outline-offset: 3px; }
   border: 0;
   color: #ffb27e;
   background: none;
-  font: 700 .75rem 'DM Sans', Arial, sans-serif;
+  font: 700 .75rem 'Nunito', Arial, sans-serif;
   text-decoration: underline;
   text-underline-offset: 3px;
   cursor: pointer;
@@ -512,7 +510,7 @@ button:focus-visible { outline: 3px solid #ffd095; outline-offset: 3px; }
 @media (pointer: coarse), (max-width: 700px) {
   .touch-controls { position: absolute; z-index: 5; right: 0; bottom: max(24px, env(safe-area-inset-bottom)); left: 0; display: flex; justify-content: space-between; padding: 0 clamp(22px, 9vw, 90px); pointer-events: none; }
   .touch-controls-hint { align-self: center; color: rgba(221,228,240,.58); font-size: .48rem; font-weight: 800; letter-spacing: .13em; white-space: nowrap; }
-  .touch-control-button { display: grid; width: 72px; height: 62px; place-items: center; border: 1px solid rgba(255,255,255,.22); border-radius: 19px; color: #fff1e5; background: rgba(22,27,41,.68); box-shadow: 0 10px 26px rgba(0,0,0,.2), inset 0 1px 0 rgba(255,255,255,.12); font: 500 2.6rem/1 'DM Sans', sans-serif; touch-action: none; user-select: none; -webkit-user-select: none; pointer-events: auto; backdrop-filter: blur(12px); }
+  .touch-control-button { display: grid; width: 72px; height: 62px; place-items: center; border: 1px solid rgba(255,255,255,.22); border-radius: 19px; color: #fff1e5; background: rgba(22,27,41,.68); box-shadow: 0 10px 26px rgba(0,0,0,.2), inset 0 1px 0 rgba(255,255,255,.12); font: 500 2.6rem/1 'Nunito', sans-serif; touch-action: none; user-select: none; -webkit-user-select: none; pointer-events: auto; backdrop-filter: blur(12px); }
   .touch-control-button:active { border-color: rgba(255,171,119,.68); color: #ffc18d; background: rgba(255,145,86,.22); transform: scale(.96); }
   .game-shortcut-hint { display: none; }
 }

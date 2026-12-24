@@ -2,8 +2,15 @@
 import type { SessionResult } from '../types';
 import type { SoundEffectName } from './SoundEffects';
 import { COLUMNS, DIFFICULTY_SETTINGS, FINAL_LEVEL, isArmoredBrick, POINTS, rowsForLevel, type Difficulty } from './rules';
+import { Effects } from './Effects';
+import { MenuStage } from './MenuStage';
+import { LAGOON, themeForLevel } from './theme';
+import { addToyLights, createBall, createPaddle, disposeTree, toyBox, toyMaterial } from './toys';
 
-const BRICK_COLORS = [0xff7c59, 0xffa350, 0xffd36d, 0x80d6c2, 0x83a9ff];
+const WIDE_DURATION_MS = 10_000;
+const SLOW_DURATION_MS = 8_000;
+const BRICK_WIDTH = 0.72;
+const BRICK_HEIGHT = 0.34;
 const STARTING_LIVES = 3;
 const MAX_LIVES = 5;
 const SLOW_FACTOR = 0.72;
@@ -12,15 +19,15 @@ const BOSS_HIT_COOLDOWN_MS = 250;
 /** Wider screens get side walls, so the ball does not spend most of its time beside the bricks. */
 const MAX_PLAY_WIDTH = 8;
 const WALL_THICKNESS = 0.24;
-/** The ball flies slightly in front of the bricks. The walls share its depth, so bounces line up on screen. */
+/** The ball flies slightly in front of the scene's origin. Everything it touches is drawn at the same depth, so bounces line up on screen. */
 const BALL_DEPTH = 0.5;
 const BALL_RADIUS = 0.19;
 
 export type { Difficulty };
 
-type Brick = THREE.Mesh<THREE.BoxGeometry, THREE.MeshStandardMaterial>;
+type Brick = THREE.Mesh<THREE.BufferGeometry, THREE.MeshPhongMaterial>;
 type PowerUpKind = 'wide' | 'life' | 'slow';
-type PowerUpMesh = THREE.Mesh<THREE.OctahedronGeometry, THREE.MeshStandardMaterial>;
+type PowerUpMesh = THREE.Mesh<THREE.OctahedronGeometry, THREE.MeshPhongMaterial>;
 
 interface FallingPowerUp {
   mesh: PowerUpMesh;
@@ -37,24 +44,53 @@ export interface ArcadeCallbacks {
   onSound: (name: SoundEffectName) => void;
   onBossHealthChange: (current: number, maximum: number) => void;
   onGameOver: (result: SessionResult) => void;
+  /** Reports a timed power-up starting, or ending with a duration of 0. */
+  onTimedPowerUp?: (kind: TimedPowerUp, durationMs: number) => void;
+  onBricksChange?: (remaining: number, total: number) => void;
 }
+
+export type TimedPowerUp = 'wide' | 'slow';
+
+/** How the page wants the scene drawn. None of this affects the game itself. */
+export interface ArcadeView {
+  /** Pixels the page covers above and below the play field. */
+  getInsets: () => { top: number; bottom: number };
+  prefersReducedMotion: () => boolean;
+}
+
+const FULL_SCREEN_VIEW: ArcadeView = {
+  getInsets: () => ({ top: 0, bottom: 0 }),
+  prefersReducedMotion: () => false,
+};
 
 export class ArcadeScene {
   private readonly scene = new THREE.Scene();
   private readonly camera: THREE.PerspectiveCamera;
   private readonly renderer: THREE.WebGLRenderer;
   private readonly callbacks: ArcadeCallbacks;
-  private ball: THREE.Mesh<THREE.SphereGeometry, THREE.MeshStandardMaterial> | null = null;
-  private paddle: THREE.Mesh<THREE.BoxGeometry, THREE.MeshStandardMaterial> | null = null;
+  private readonly effects: Effects;
+  private readonly menuStage: MenuStage;
+  private ball: ReturnType<typeof createBall> | null = null;
+  private paddle: ReturnType<typeof createPaddle> | null = null;
   /** Shown during games. The walls inside it are only visible when the screen is wide enough to need them. */
   private readonly sideWalls = new THREE.Group();
-  private readonly wallGeometry = new THREE.BoxGeometry(WALL_THICKNESS, 1, 0.36);
-  private readonly wallMaterial = new THREE.MeshStandardMaterial({
-    color: 0x5f7396,
-    emissive: 0x2b3d5f,
-    emissiveIntensity: 0.6,
-    roughness: 0.5,
-  });
+  private readonly wallGeometry = toyBox(WALL_THICKNESS, 1, 0.5, 0.1);
+  private readonly wallMaterial = toyMaterial(LAGOON.wall, false);
+  /** The back panel and the top rail. They complete the frame but nothing depends on them. */
+  private readonly fieldFrame = new THREE.Group();
+  private readonly panel = new THREE.Mesh(
+    new THREE.PlaneGeometry(1, 1),
+    new THREE.MeshBasicMaterial({ color: LAGOON.field, transparent: true, opacity: 0.86 }),
+  );
+  private readonly topRail = new THREE.Mesh(toyBox(1, WALL_THICKNESS, 0.5, 0.1), this.wallMaterial);
+  private readonly brickGeometry = toyBox(BRICK_WIDTH, BRICK_HEIGHT, 0.34, 0.09).translate(0, 0, BALL_DEPTH);
+  private readonly brickMaterials = new Map<number, THREE.MeshPhongMaterial>();
+  private readonly powerUpGeometry = new THREE.OctahedronGeometry(0.25);
+  private levelBricks = 0;
+  /** The part of the screen height used by the play field, and where it starts. */
+  private viewScale = 1;
+  private viewTop = 0;
+  private inGame = false;
   private bricks: Brick[] = [];
   private powerUps: FallingPowerUp[] = [];
   private running = true;
@@ -78,7 +114,7 @@ export class ArcadeScene {
   private lastFrameTime = 0;
   private animationFrame = 0;
 
-  constructor(private readonly host: HTMLElement, callbacks: ArcadeCallbacks) {
+  constructor(private readonly host: HTMLElement, callbacks: ArcadeCallbacks, private readonly view: ArcadeView = FULL_SCREEN_VIEW) {
     this.callbacks = callbacks;
     this.camera = new THREE.PerspectiveCamera(50, window.innerWidth / window.innerHeight, 0.1, 100);
     this.camera.position.z = 14;
@@ -90,15 +126,20 @@ export class ArcadeScene {
     this.renderer.domElement.setAttribute('aria-hidden', 'true');
     this.host.append(this.renderer.domElement);
 
-    this.scene.add(new THREE.AmbientLight(0xffffff, 1.0));
-    const keyLight = new THREE.PointLight(0xffa36d, 60, 40);
-    keyLight.position.set(-3, 6, 8);
-    this.scene.add(keyLight);
-    const fillLight = new THREE.PointLight(0x7795ff, 35, 35);
-    fillLight.position.set(5, -3, 7);
-    this.scene.add(fillLight);
+    addToyLights(this.scene);
+    this.effects = new Effects(this.scene, this.host, view.prefersReducedMotion);
+    this.menuStage = new MenuStage(view.prefersReducedMotion);
+    this.panel.position.z = -0.4;
+    this.fieldFrame.add(this.panel, this.topRail);
+    this.fieldFrame.visible = false;
+    this.scene.add(this.fieldFrame);
 
     this.sideWalls.add(new THREE.Mesh(this.wallGeometry, this.wallMaterial), new THREE.Mesh(this.wallGeometry, this.wallMaterial));
+    this.sideWalls.children.forEach(wall => {
+      const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.07, 1, 0.02), new THREE.MeshBasicMaterial({ color: LAGOON.wallStripe }));
+      stripe.position.z = 0.26;
+      wall.add(stripe);
+    });
     this.sideWalls.visible = false;
     this.scene.add(this.sideWalls);
 
@@ -113,9 +154,11 @@ export class ArcadeScene {
   }
 
   start(difficulty: Difficulty = 'standard'): void {
+    this.inGame = true;
     this.ensurePaddleAndBall();
     this.removeBricks();
     this.removePowerUps();
+    this.effects.clear();
     this.score = 0;
     this.difficulty = difficulty;
     const settings = DIFFICULTY_SETTINGS[difficulty];
@@ -133,15 +176,20 @@ export class ArcadeScene {
     this.callbacks.onLivesChange(this.lives);
     this.callbacks.onLevelChange(this.level);
     this.callbacks.onBossHealthChange(0, 0);
+    this.callbacks.onTimedPowerUp?.('wide', 0);
+    this.callbacks.onTimedPowerUp?.('slow', 0);
     this.prepareServe();
   }
 
   hide(): void {
     this.playing = false;
+    this.inGame = false;
+    this.effects.clear();
     this.pausedAt = 0;
     if (this.ball) this.ball.visible = false;
     if (this.paddle) this.paddle.visible = false;
     this.sideWalls.visible = false;
+    this.fieldFrame.visible = false;
     this.bricks.forEach(brick => { brick.visible = false; });
     this.powerUps.forEach(powerUp => { powerUp.mesh.visible = false; });
   }
@@ -177,49 +225,36 @@ export class ArcadeScene {
     window.removeEventListener('blur', this.onBlur);
     this.removeBricks();
     this.removePowerUps();
-    this.ball?.geometry.dispose();
-    this.ball?.material.dispose();
-    this.paddle?.geometry.dispose();
-    this.paddle?.material.dispose();
-    this.wallGeometry.dispose();
-    this.wallMaterial.dispose();
+    this.effects.dispose();
+    this.menuStage.dispose();
+    disposeTree(this.scene);
+    this.brickGeometry.dispose();
+    this.brickMaterials.forEach(material => material.dispose());
+    this.powerUpGeometry.dispose();
     this.renderer.dispose();
     this.renderer.domElement.remove();
   }
 
   private ensurePaddleAndBall(): void {
     if (!this.ball) {
-      const geometry = new THREE.SphereGeometry(0.18, 24, 24);
-      const material = new THREE.MeshStandardMaterial({
-        color: 0x8fb7cb,
-        emissive: 0x000000,
-        emissiveIntensity: 0,
-        roughness: 0.9,
-        metalness: 0,
-      });
-      this.ball = new THREE.Mesh(geometry, material);
+      this.ball = createBall();
       this.scene.add(this.ball);
     }
     if (!this.paddle) {
-      const geometry = new THREE.BoxGeometry(1.9, 0.22, 0.36);
-      const material = new THREE.MeshStandardMaterial({
-        color: 0xff9b5b,
-        emissive: 0x7a2e14,
-        emissiveIntensity: 0.45,
-        roughness: 0.35,
-      });
-      this.paddle = new THREE.Mesh(geometry, material);
+      this.paddle = createPaddle(BALL_DEPTH);
       this.scene.add(this.paddle);
     }
     this.ball.visible = true;
     this.paddle.visible = true;
     this.sideWalls.visible = true;
+    this.fieldFrame.visible = true;
     this.resize();
   }
 
   private createBricks(): void {
-    const width = 0.72;
-    const height = 0.34;
+    const width = BRICK_WIDTH;
+    const height = BRICK_HEIGHT;
+    const theme = themeForLevel(this.level);
     const gapX = 0.11;
     const gapY = 0.17;
     const wallWidth = COLUMNS * width + (COLUMNS - 1) * gapX;
@@ -229,25 +264,16 @@ export class ArcadeScene {
     const rows = rowsForLevel(this.difficulty, this.level);
     for (let row = 0; row < rows; row += 1) {
       for (let column = 0; column < COLUMNS; column += 1) {
-        const color = BRICK_COLORS[row % BRICK_COLORS.length];
-        const material = new THREE.MeshStandardMaterial({
-          color,
-          emissive: color,
-          emissiveIntensity: 0.14,
-          roughness: 0.42,
-        });
-        const brick = new THREE.Mesh(new THREE.BoxGeometry(width, height, 0.3), material);
+        const isArmored = isArmoredBrick(this.difficulty, row * COLUMNS + column);
+        // An armored brick changes colour when hit, so it needs a material of its own.
+        const material = isArmored ? toyMaterial(theme.armored) : this.brickMaterial(theme.bricks[row % theme.bricks.length]);
+        const brick = new THREE.Mesh(this.brickGeometry, material);
         brick.position.set(startX + column * (width + gapX), startY - row * (height + gapY), 0);
         brick.userData.width = width;
         brick.userData.height = height;
-        const isArmored = isArmoredBrick(this.difficulty, row * COLUMNS + column);
         brick.userData.health = isArmored ? 2 : 1;
         brick.userData.maxHealth = isArmored ? 2 : 1;
-        if (isArmored) {
-          material.color.set(0x9c83df);
-          material.emissive.set(0x38285d);
-          brick.userData.isArmored = true;
-        }
+        if (isArmored) brick.userData.isArmored = true;
         this.scene.add(brick);
         this.bricks.push(brick);
       }
@@ -255,14 +281,7 @@ export class ArcadeScene {
 
     if (this.level === FINAL_LEVEL) {
       const bossHealth = DIFFICULTY_SETTINGS[this.difficulty].bossHealth;
-      const bossColor = 0xb27be8;
-      const material = new THREE.MeshStandardMaterial({
-        color: bossColor,
-        emissive: 0x43205f,
-        emissiveIntensity: 0.45,
-        roughness: 0.38,
-      });
-      const bossBrick = new THREE.Mesh(new THREE.BoxGeometry(2.35, 0.58, 0.4), material);
+      const bossBrick = new THREE.Mesh(toyBox(2.35, 0.58, 0.44, 0.16, 4).translate(0, 0, BALL_DEPTH - 0.1), toyMaterial(0xb45cf0));
       bossBrick.position.set(0, Math.min(startY + 0.82, this.viewHeight / 2 - 0.55), 0.1);
       bossBrick.userData.width = 2.35;
       bossBrick.userData.height = 0.58;
@@ -275,21 +294,34 @@ export class ArcadeScene {
     } else {
       this.callbacks.onBossHealthChange(0, 0);
     }
+    this.levelBricks = this.bricks.length;
+    this.callbacks.onBricksChange?.(this.levelBricks, this.levelBricks);
+  }
+
+  private brickMaterial(color: number): THREE.MeshPhongMaterial {
+    let material = this.brickMaterials.get(color);
+    if (!material) {
+      material = toyMaterial(color);
+      this.brickMaterials.set(color, material);
+    }
+    return material;
+  }
+
+  /** Removes a brick from view, freeing only what it does not share with other bricks. */
+  private discardBrick(brick: Brick): void {
+    this.scene.remove(brick);
+    if (brick.geometry !== this.brickGeometry) brick.geometry.dispose();
+    if (brick.userData.isArmored || brick.userData.isBoss) brick.material.dispose();
   }
 
   private removeBricks(): void {
-    for (const brick of this.bricks) {
-      this.scene.remove(brick);
-      brick.geometry.dispose();
-      brick.material.dispose();
-    }
+    this.bricks.forEach(brick => this.discardBrick(brick));
     this.bricks = [];
   }
 
   private removePowerUps(): void {
     for (const powerUp of this.powerUps) {
       this.scene.remove(powerUp.mesh);
-      powerUp.mesh.geometry.dispose();
       powerUp.mesh.material.dispose();
     }
     this.powerUps = [];
@@ -299,16 +331,21 @@ export class ArcadeScene {
     const width = window.innerWidth;
     const height = window.innerHeight;
     this.camera.aspect = width / height;
-    this.camera.updateProjectionMatrix();
+    this.fitView(width, height);
+    this.menuStage.resize(width / height);
     this.renderer.setSize(width, height);
     this.viewHeight = 2 * this.camera.position.z * Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2));
     this.viewWidth = this.viewHeight * this.camera.aspect;
     this.playWidth = Math.min(this.viewWidth, MAX_PLAY_WIDTH);
     this.sideWalls.children.forEach((wall, index) => {
-      wall.visible = this.hasSideWalls();
+      wall.visible = this.hasSideWalls() || this.viewScale < 1;
       wall.position.set((index === 0 ? -1 : 1) * (this.playWidth + WALL_THICKNESS) / 2, 0, BALL_DEPTH);
-      wall.scale.y = this.viewHeight;
+      // Tall enough to run off the screen at both ends.
+      wall.scale.y = this.viewHeight * 1.6;
     });
+    this.panel.scale.set(this.playWidth * 1.03 + WALL_THICKNESS, this.viewHeight * 1.8, 1);
+    this.topRail.scale.x = this.playWidth + 0.1;
+    this.topRail.position.set(0, (this.viewHeight + WALL_THICKNESS) / 2, BALL_DEPTH);
     if (this.paddle) {
       this.paddle.position.y = -this.viewHeight / 2 + 1.05;
       this.keepPaddleInside();
@@ -320,6 +357,26 @@ export class ArcadeScene {
         : this.paddle.position.x;
     }
   };
+
+  /** Draws the whole play field between the page's top and bottom controls, without changing its size in the game. */
+  private fitView(width: number, height: number): void {
+    const { top, bottom } = this.view.getInsets();
+    this.viewScale = Math.max(0.5, (height - top - bottom) / height);
+    this.viewTop = top;
+    if (this.viewScale < 1) {
+      const fullWidth = width / this.viewScale;
+      this.camera.setViewOffset(width, height, (width - fullWidth) / 2, -top / this.viewScale, fullWidth, height / this.viewScale);
+    } else {
+      this.camera.clearViewOffset();
+    }
+    this.camera.updateProjectionMatrix();
+  }
+
+  private showPoints(points: number, x: number, y: number): void {
+    const unit = window.innerHeight * this.viewScale / this.viewHeight;
+    const nearer = this.camera.position.z / (this.camera.position.z - BALL_DEPTH);
+    this.effects.popup(`+${points}`, window.innerWidth / 2 + x * nearer * unit, this.viewTop + (this.viewHeight / 2 - y * nearer) * unit);
+  }
 
   private hasSideWalls(): boolean {
     return this.playWidth < this.viewWidth;
@@ -338,7 +395,7 @@ export class ArcadeScene {
     if (!this.playing) return;
     if (event.target instanceof Element && event.target.closest('[data-game-control]')) return;
     const normalized = (event.clientX / window.innerWidth) * 2 - 1;
-    this.paddleTargetX = normalized * (this.viewWidth / 2);
+    this.paddleTargetX = normalized * (this.viewWidth / 2) / this.viewScale;
   };
 
   setTouchDirection(direction: -1 | 0 | 1): void {
@@ -348,6 +405,9 @@ export class ArcadeScene {
   }
 
   private onKeyDown = (event: KeyboardEvent): void => {
+    // Leave keyboard navigation of the page's buttons alone.
+    if (event.key === 'Tab') return;
+    if ((event.key === 'Enter' || event.key === ' ') && event.target instanceof Element && event.target.closest('button')) return;
     if (this.playing && !this.ballInFlight && event.key !== 'Escape' && event.key !== 'Shift' && event.key !== 'Control' && event.key !== 'Alt') {
       this.launchBall();
       event.preventDefault();
@@ -479,15 +539,17 @@ export class ArcadeScene {
         const damage = 1 - nextHealth / maxHealth;
         brick.material.color.setHSL(0.76 - damage * 0.08, 0.55, 0.66 - damage * 0.28);
         this.score += POINTS.damage;
+        this.showPoints(POINTS.damage, this.ball.position.x, brick.position.y);
         this.callbacks.onScoreChange(this.score);
         if (brick.userData.isBoss) this.callbacks.onBossHealthChange(nextHealth, maxHealth);
         this.callbacks.onSound('brick');
         return;
       }
-      this.scene.remove(brick);
-      brick.geometry.dispose();
-      brick.material.dispose();
+      this.effects.breakBrick(brick.position.x, brick.position.y, brick.material.color);
+      this.showPoints(POINTS.brick, brick.position.x, brick.position.y);
+      this.discardBrick(brick);
       this.bricks.splice(index, 1);
+      this.callbacks.onBricksChange?.(this.bricks.length, this.levelBricks);
       this.score += POINTS.brick;
       this.callbacks.onScoreChange(this.score);
       this.callbacks.onSound('brick');
@@ -522,9 +584,10 @@ export class ArcadeScene {
   private dropPowerUp(x: number, y: number): void {
     const kinds: PowerUpKind[] = ['wide', 'life', 'slow'];
     const kind = kinds[Math.floor(Math.random() * kinds.length)];
-    const color = kind === 'wide' ? 0x76d9c8 : kind === 'life' ? 0xff718a : 0x85a8ff;
-    const material = new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: 0.7, roughness: 0.32 });
-    const mesh = new THREE.Mesh(new THREE.OctahedronGeometry(0.23), material);
+    const color = kind === 'wide' ? 0x2fe0ac : kind === 'life' ? 0xff5f7e : 0x62b8ff;
+    const material = toyMaterial(color, false);
+    material.emissive.set(color).multiplyScalar(0.5);
+    const mesh = new THREE.Mesh(this.powerUpGeometry, material);
     mesh.position.set(x, y, 0.45);
     this.scene.add(mesh);
     this.powerUps.push({ mesh, kind });
@@ -535,11 +598,13 @@ export class ArcadeScene {
     if (this.wideUntil && timestamp >= this.wideUntil) {
       this.paddle.scale.x = DIFFICULTY_SETTINGS[this.difficulty].paddleScale;
       this.wideUntil = 0;
+      this.callbacks.onTimedPowerUp?.('wide', 0);
     }
     if (this.slowUntil && timestamp >= this.slowUntil) {
       this.velocityX /= SLOW_FACTOR;
       this.velocityY /= SLOW_FACTOR;
       this.slowUntil = 0;
+      this.callbacks.onTimedPowerUp?.('slow', 0);
     }
 
     for (let index = this.powerUps.length - 1; index >= 0; index -= 1) {
@@ -564,7 +629,8 @@ export class ArcadeScene {
     this.callbacks.onSound('powerup');
     if (kind === 'wide') {
       this.paddle.scale.x = 1.5;
-      this.wideUntil = timestamp + 10_000;
+      this.wideUntil = timestamp + WIDE_DURATION_MS;
+      this.callbacks.onTimedPowerUp?.('wide', WIDE_DURATION_MS);
       this.callbacks.onPowerUp('Wide paddle! It lasts 10 seconds.');
       return;
     }
@@ -584,7 +650,8 @@ export class ArcadeScene {
       this.velocityX *= SLOW_FACTOR;
       this.velocityY *= SLOW_FACTOR;
     }
-    this.slowUntil = timestamp + 8_000;
+    this.slowUntil = timestamp + SLOW_DURATION_MS;
+    this.callbacks.onTimedPowerUp?.('slow', SLOW_DURATION_MS);
     this.callbacks.onPowerUp('Slow ball! It lasts 8 seconds.');
   }
 
@@ -592,7 +659,6 @@ export class ArcadeScene {
     const [powerUp] = this.powerUps.splice(index, 1);
     if (!powerUp) return;
     this.scene.remove(powerUp.mesh);
-    powerUp.mesh.geometry.dispose();
     powerUp.mesh.material.dispose();
   }
 
@@ -628,7 +694,16 @@ export class ArcadeScene {
     this.animationFrame = requestAnimationFrame(this.animate);
     const delta = this.lastFrameTime ? Math.min(2, (timestamp - this.lastFrameTime) / 16.67) : 1;
     this.lastFrameTime = timestamp;
-    if (this.playing) this.step(delta, timestamp);
+    if (!this.inGame) {
+      this.menuStage.update(delta);
+      this.renderer.render(this.menuStage.scene, this.menuStage.camera);
+      return;
+    }
+    if (this.playing) {
+      this.step(delta, timestamp);
+      this.effects.followBall(this.ballInFlight && this.ball ? this.ball.position : null);
+    }
+    if (!this.pausedAt) this.effects.update(delta);
     this.renderer.render(this.scene, this.camera);
   };
 
