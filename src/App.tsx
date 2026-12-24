@@ -9,6 +9,15 @@ import { ACHIEVEMENTS, loadAchievements, saveAchievements } from './game/Achieve
 const PROFILE_STORAGE_KEY = 'ball-brick.player-profile.v1';
 const SOUND_STORAGE_KEY = 'ball-brick.sound-settings.v1';
 const DIFFICULTY_STORAGE_KEY = 'ball-brick.difficulty.v1';
+/** The server drops sessions it has not heard from for a day. */
+const SESSION_CHECK_IN_MS = 5 * 60_000;
+
+type SaveOutcome = 'saved' | 'expired' | 'failed';
+
+/** Matches the error the server sends with a 404 when it no longer has the session. */
+function saveFailure(error: unknown): 'expired' | 'failed' {
+  return error instanceof Error && error.message === 'Game session not found.' ? 'expired' : 'failed';
+}
 
 function loadDifficulty(): Difficulty {
   try {
@@ -100,22 +109,22 @@ export function App() {
     }
   }, []);
 
-  const closeSession = useCallback(async (result: SessionResult): Promise<boolean> => {
+  const closeSession = useCallback(async (result: SessionResult): Promise<SaveOutcome> => {
     const id = sessionId.current;
-    if (!id) return false;
+    if (!id) return 'failed';
     // Detach the session before awaiting, so a new game can start while this one is saving.
     const finalScore = currentScore.current;
     const pendingScores = scoreQueue.current;
     sessionId.current = null;
-    let saved = true;
+    let outcome: SaveOutcome = 'saved';
     try {
       await pendingScores;
       await finishSession(id, finalScore, result);
-    } catch {
-      saved = false;
+    } catch (error) {
+      outcome = saveFailure(error);
     }
     await refreshScores();
-    return saved;
+    return outcome;
   }, [refreshScores]);
 
   const onScoreChange = useCallback((nextScore: number) => {
@@ -126,7 +135,11 @@ export function App() {
     if (!id) return;
     scoreQueue.current = scoreQueue.current
       .then(async () => { await updateSessionScore(id, nextScore); })
-      .catch(() => { notify('Score sync failed. The game is still running.'); });
+      .catch((error: unknown) => {
+        notify(saveFailure(error) === 'expired'
+          ? 'This game session expired, so your score could not be saved.'
+          : 'Score sync failed. Check that the game server is running.');
+      });
   }, [notify, unlockAchievement]);
 
   const onGameOver = useCallback(async (result: SessionResult) => {
@@ -141,10 +154,12 @@ export function App() {
     };
     setScreen('over');
     setDialog(savingDialog);
-    const saved = await closeSession(result);
-    const message = summary + (saved
-      ? 'Your score has been saved to the arcade board.'
-      : 'Your score could not be saved. Check that the game server is running.');
+    const messages: Record<SaveOutcome, string> = {
+      saved: 'Your score has been saved to the arcade board.',
+      expired: 'This game session expired, so your score could not be saved.',
+      failed: 'Your score could not be saved. Check that the game server is running.',
+    };
+    const message = summary + messages[await closeSession(result)];
     // Leave the dialog alone if the player has already moved on.
     setDialog(current => current === savingDialog ? { ...savingDialog, message } : current);
   }, [closeSession, unlockAchievement]);
@@ -202,6 +217,17 @@ export function App() {
       // The selected difficulty still applies for this visit.
     }
   }, [difficulty]);
+
+  const inGame = screen === 'playing' || screen === 'paused';
+  useEffect(() => {
+    if (!inGame) return;
+    // A paused game sends no score updates, so check in to keep its session alive.
+    const timer = window.setInterval(() => {
+      const id = sessionId.current;
+      if (id) void updateSessionScore(id, currentScore.current).catch(() => undefined);
+    }, SESSION_CHECK_IN_MS);
+    return () => window.clearInterval(timer);
+  }, [inGame]);
 
   const startGame = useCallback(async () => {
     if (screen === 'playing' || screen === 'starting' || screen === 'paused') return;
@@ -287,8 +313,12 @@ export function App() {
       scene.current?.hide();
       setBallReady(false);
       setScreen('menu');
-      const saved = await closeSession('abandoned');
-      notify(saved ? 'Session saved.' : 'Could not save this session. Check that the game server is running.');
+      const messages: Record<SaveOutcome, string> = {
+        saved: 'Session saved.',
+        expired: 'This game session expired, so your score could not be saved.',
+        failed: 'Could not save this session. Check that the game server is running.',
+      };
+      notify(messages[await closeSession('abandoned')]);
       return;
     }
     if (screen === 'over') {

@@ -1,21 +1,9 @@
-﻿import { randomUUID } from 'node:crypto';
-import { createReadStream, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+﻿import { createReadStream, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import path from 'node:path';
 import { isPossibleScore } from './src/game/rules.js';
 import type { HighScore, SessionResult } from './src/types.js';
-
-interface GameSession {
-  id: string;
-  name: string;
-  score: number;
-  state: 'active' | 'finished';
-  startedAt: string;
-  /** Monotonic start time, unaffected by system clock changes. */
-  startedAtMs: number;
-  finishedAt: string | null;
-  result: SessionResult | null;
-}
+import { SessionStore, type GameSession } from './sessionStore.js';
 
 interface ApiError extends Error {
   statusCode?: number;
@@ -33,7 +21,7 @@ const STATIC_ROOT = path.join(PROJECT_ROOT, 'dist');
 const DATA_DIR = path.join(PROJECT_ROOT, 'data');
 const SCORES_FILE = path.join(DATA_DIR, 'scores.json');
 const MAX_BODY_BYTES = 16 * 1024;
-const sessions = new Map<string, GameSession>();
+const sessions = new SessionStore();
 const mimeTypes: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
@@ -140,17 +128,7 @@ async function handleApi(request: IncomingMessage, response: ServerResponse, url
     const input = await readJson(request);
     const rawName = typeof input.name === 'string' ? input.name : 'Player';
     const name = rawName.trim().replace(/[<>\x00-\x1f]/g, '').slice(0, 20) || 'Player';
-    const session: GameSession = {
-      id: randomUUID(),
-      name,
-      score: 0,
-      state: 'active',
-      startedAt: new Date().toISOString(),
-      startedAtMs: performance.now(),
-      finishedAt: null,
-      result: null,
-    };
-    sessions.set(session.id, session);
+    const session = sessions.create(name);
     sendJson(response, 201, { id: session.id, name: session.name, score: 0, startedAt: session.startedAt });
     return;
   }
@@ -238,11 +216,16 @@ function serveStatic(request: IncomingMessage, response: ServerResponse, url: UR
     return;
   }
 
+  // Only build assets have a content hash in their name. Other files can be replaced in place.
+  let cacheControl = 'public, max-age=300';
+  if (finalPath.endsWith('index.html')) cacheControl = 'no-cache';
+  else if (finalPath.startsWith(path.join(STATIC_ROOT, 'assets') + path.sep)) cacheControl = 'public, max-age=31536000, immutable';
+
   const contentType = mimeTypes[path.extname(finalPath).toLowerCase()] || 'application/octet-stream';
   response.writeHead(200, {
     'Content-Type': contentType,
     'X-Content-Type-Options': 'nosniff',
-    'Cache-Control': finalPath.endsWith('index.html') ? 'no-cache' : 'public, max-age=31536000, immutable',
+    'Cache-Control': cacheControl,
   });
   if (request.method === 'HEAD') {
     response.end();

@@ -41,6 +41,8 @@ beforeAll(async () => {
   mkdirSync(path.join(folder, 'dist', 'assets'), { recursive: true });
   writeFileSync(path.join(folder, 'dist', 'index.html'), '<!doctype html><title>Test page</title>');
   writeFileSync(path.join(folder, 'dist', 'assets', 'app.js'), 'export {};');
+  mkdirSync(path.join(folder, 'dist', 'images'));
+  writeFileSync(path.join(folder, 'dist', 'images', 'photo.jpg'), 'first photo');
   const port = await freePort();
   base = `http://127.0.0.1:${port}`;
   const tsx = pathToFileURL(createRequire(import.meta.url).resolve('tsx')).href;
@@ -109,5 +111,21 @@ describe('static files', () => {
     const asset = await fetch(`${base}/assets/app.js`);
     expect(asset.status).toBe(200);
     expect(asset.headers.get('content-type')).toContain('javascript');
+  });
+
+  const maxAge = (response: Response) => Number(/max-age=(\d+)/.exec(response.headers.get('cache-control') ?? '')?.[1]);
+
+  it('caches images for minutes, so a replaced image shows up', async () => {
+    const image = await fetch(`${base}/images/photo.jpg`);
+    expect(maxAge(image)).toBeLessThanOrEqual(300);
+    expect(image.headers.get('cache-control')).not.toContain('immutable');
+    writeFileSync(path.join(folder, 'dist', 'images', 'photo.jpg'), 'second photo');
+    expect(await (await fetch(`${base}/images/photo.jpg`)).text()).toBe('second photo');
+  });
+
+  it('still caches versioned build assets for a year', async () => {
+    const asset = await fetch(`${base}/assets/app.js`);
+    expect(maxAge(asset)).toBe(31_536_000);
+    expect(asset.headers.get('cache-control')).toContain('immutable');
   });
 });
