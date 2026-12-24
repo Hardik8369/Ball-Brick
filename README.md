@@ -1,64 +1,89 @@
-﻿# Ball & Brick
+# Ball & Brick
 
-Ball & Brick is a small arcade brick breaker built with React, TypeScript, and Three.js. A typed Node.js API creates game sessions and keeps the local high-score board.
+A colourful 3D brick breaker for desktop web browsers. Clear five themed levels, catch power-ups and beat the Brick Boss. It is built with React, TypeScript and Three.js, and a small Node.js server saves the scores.
 
-## Requirements
+![Main menu with the Ball & Brick logo and a large Play button](docs/screenshots/menu.png)
 
-- Node.js 20 or newer
-- npm
+| Gameplay | Pause | Boss level |
+| --- | --- | --- |
+| ![Level 3, Mint Meadow, with part of the wall cleared](docs/screenshots/gameplay.png) | ![Pause panel with Resume, Restart, Options and Quit](docs/screenshots/pause.png) | ![Level 5, with the Brick Boss above the bricks](docs/screenshots/boss.png) |
 
-## Development
+## Features
 
-Install dependencies once:
+- **Five levels**, each with its own background and colours. The ball gets faster from level to level, and level 5 adds the Brick Boss.
+- **Three difficulties:**
+
+  | | Lives | Paddle | Ball | Boss health |
+  | --- | --- | --- | --- | --- |
+  | Casual | 4 | Wider | Slower | 6 hits |
+  | Standard | 3 | Normal | Normal | 8 hits |
+  | Expert | 2 | Narrower | Faster | 10 hits |
+
+  Casual walls start smaller. Expert adds armoured bricks that take two hits.
+- **Power-ups** that sometimes fall from broken bricks: a wider paddle for 10 seconds, a slower ball for 8 seconds, or an extra life. With all five lives, an extra life is worth 250 points instead.
+- **Pausing that waits for you:** the game pauses when you switch tab or window, and a 3-2-1 countdown runs before play resumes.
+- **Four achievements** and a top score.
+- **Options** for sound, volume, screen shake and difficulty, remembered by your browser.
+- **Reduced motion:** the game follows your system's reduced-motion setting.
+
+## Controls
+
+| Action | Input |
+| --- | --- |
+| Move the paddle | Mouse, left/right arrow keys, or A/D |
+| Launch the ball | Click, or press almost any key |
+| Pause or resume | Esc, or the pause button |
+| Quit to the menu | Home button, which asks first and saves your score |
+
+Hit the ball with the edge of the paddle to send it sideways.
+
+## Run it
+
+You need [Node.js](https://nodejs.org) 24, or 22.13 or newer in the 22 series, and a browser with WebGL.
 
 ```sh
-npm install
+git clone https://github.com/Hardik8369/Ball-Brick.git
+cd Ball-Brick
+npm ci
+npm run build
+npm start
 ```
 
-Run the Vite frontend and TypeScript API together:
+Then open [http://localhost:3000](http://localhost:3000). Press Ctrl+C in the terminal to stop the server.
+
+Scores are saved on your computer in `data/scores.json`, which Git ignores.
+
+### Development
 
 ```sh
 npm run dev
 ```
 
-Open the address Vite prints (usually `http://localhost:5173`). The frontend proxies `/api` calls to the API server on port 3000.
+This starts the score server on port 3000 and Vite with live reload. Open the address Vite prints, usually [http://localhost:5173](http://localhost:5173). Stop `npm start` first, because both use port 3000.
 
-## Production build
-
-```sh
-npm run build
-npm start
-```
-
-Open [http://localhost:3000](http://localhost:3000). The API saves completed scores in `data/scores.json`.
-
-## Tests
+## Run the tests
 
 ```sh
 npm test
 npm run typecheck
 ```
 
-The tests cover the game physics, the screens and session flow, and the API. The API tests use a temporary folder, so they do not change `data/scores.json`.
+The tests cover the game physics, the scoring rules, the screens and the score server. They use a temporary folder, so your saved scores are safe.
 
-## Controls
+## Built with
 
-- Move the paddle with the mouse, touch, or left/right arrow keys (A / D also work).
-- Press any key or tap to launch the ball at the start of a life.
-- Press Escape to pause or resume. A 3-2-1 countdown runs before the ball moves again.
-- The pause screen asks before **Restart** or **Quit to menu**, and saves the score. The home button beside the score pauses and asks too.
-- The game pauses and goes quiet by itself when you switch to another tab or window.
-- **Options** has the sound, screen shake and difficulty settings, from the menu or while paused. They are saved on this device. A new difficulty starts with the next game.
-- Browsers generally prevent pages from closing tabs they did not open, so **Exit game** explains that you may need to close the tab yourself.
+- [React](https://react.dev) for the menus and panels
+- [Three.js](https://threejs.org) for the 3D game
+- [TypeScript](https://www.typescriptlang.org) throughout
+- [Vite](https://vite.dev) for development and builds
+- [Node.js](https://nodejs.org) for the score server, with no server framework
+- [Vitest](https://vitest.dev) and [Testing Library](https://testing-library.com) for the tests
 
-## API routes
+The sound effects are generated in the browser, so there are no audio files.
 
-- `GET /api/health` — server status.
-- `GET /api/scores` — the current top score.
-- `POST /api/sessions` — start a game session.
-- `PATCH /api/sessions/:id/score` — update the active session score.
-- `POST /api/sessions/:id/finish` — finish a session and record its score.
+## Font credits
 
-## Levels and power-ups
+Both fonts are included under the SIL Open Font License 1.1:
 
-The campaign has five levels. Each cleared wall advances the level and increases the challenge. Bricks can drop gems that widen the paddle, add a life, or slow the ball for a short time.
+- **Lilita One**, copyright 2011 Juan Montoreano ([licence](src/assets/fonts/LilitaOne-LICENSE.txt))
+- **Nunito**, copyright 2014 The Nunito Project Authors ([licence](src/assets/fonts/Nunito-LICENSE.txt))
