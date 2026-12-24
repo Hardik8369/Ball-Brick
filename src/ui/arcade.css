@@ -285,6 +285,10 @@ button.option-row:hover { background: rgba(2,28,39,.75); }
 .hud-boss > span { background: linear-gradient(#e0aaff, #b45cf0 50%, #8a35c8); }
 .hud-timer { max-width: 92px; }
 .hud-timer .timer-fill { background: linear-gradient(#ffe88f, #f3a90c); animation: timer-drain var(--duration) linear both; transition: none; }
+.hud-timer .icon { width: 17px; height: 17px; }
+.hud-timer-fire .timer-fill { background: linear-gradient(#ffbe7a, #f0620c); }
+.hud-timer-laser .timer-fill { background: linear-gradient(#fff0a0, #e5b400); }
+.hud-timer-wide .timer-fill { background: linear-gradient(#a6f7dd, #14ad89); }
 .hud-timer-slow .timer-fill { background: linear-gradient(#a5dcff, #2b8fe0); }
 .hud-waiting .timer-fill { animation-play-state: paused; }
 @keyframes timer-drain { to { transform: scaleX(0); } }

@@ -1,7 +1,7 @@
 import { createRandom } from './random';
 
 export type SoundEffectName =
-  | 'launch' | 'paddle' | 'wall' | 'glass' | 'stone' | 'metal' | 'boss' | 'bossBreak' | 'powerup' | 'lifeLost' | 'level'
+  | 'launch' | 'paddle' | 'wall' | 'glass' | 'stone' | 'metal' | 'boss' | 'bossBreak' | 'powerup' | 'laser' | 'lifeLost' | 'level'
   | 'button' | 'toggle' | 'count' | 'go' | 'victory' | 'gameOver';
 
 export interface SoundSettings {
@@ -86,6 +86,8 @@ export const SOUNDS: Record<SoundEffectName, Sound> = {
     noises: [{ filter: 'lowpass', frequency: 1300, duration: 0.55, gain: 0.45 }, { filter: 'bandpass', frequency: 2600, sharpness: 0.7, duration: 0.5, delay: 0.12, gain: 0.12 }],
   },
   powerup: melody([523, 659, 988], 0.06, 0.14, 'sine', 0.24),
+  // Short and quiet, because it repeats.
+  laser: { notes: [{ frequency: 1250, slideTo: 420, duration: 0.09, shape: 'triangle', gain: 0.11, attack: STRIKE }] },
   lifeLost: { notes: [{ frequency: 330, slideTo: 130, duration: 0.34, shape: 'triangle', gain: 0.26 }] },
   level: melody([523, 659, 784, 1047], 0.09, 0.2, 'triangle', 0.22),
   button: { notes: [{ frequency: 420, slideTo: 620, duration: 0.06, shape: 'sine', gain: 0.2 }] },

@@ -36,7 +36,7 @@ function perfectScore(difficulty: Difficulty): number {
 
 export const MAX_SCORE = Math.max(perfectScore('casual'), perfectScore('standard'), perfectScore('expert'));
 
-// Simulated play peaks near 2,500 points in one second and 6,000 in ten, so these leave a wide margin.
+// Simulated play peaks near 5,000 points in one second, but always stays below 1,000 per second overall. This leaves a wide margin.
 const BURST_POINTS = 5_000;
 const POINTS_PER_SECOND = 1_000;
 

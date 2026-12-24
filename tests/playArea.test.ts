@@ -155,6 +155,15 @@ describe('resizing during a game', () => {
     expect(ballReach()).toBeLessThanOrEqual(screenEdge());
   });
 
+  it('keeps the ball on a phone screen when it bounces off the outer side of a brick', () => {
+    startOn(PHONE);
+    const brick = game.state.bricks.reduce((outer, next) => (next.position.x > outer.position.x ? next : outer));
+    // The gap between the bricks and the edge is narrower than the ball.
+    game.fly(screenEdge() - BALL_RADIUS, brick.position.y, -0.1, 0.01);
+    game.frame();
+    expect(ballReach()).toBeLessThanOrEqual(screenEdge() + 1e-9);
+  });
+
   it('holds the ball while the screen keeps changing size', () => {
     startOn(DESKTOP);
     const screens = [PHONE, [768, 1024], [1280, 720], [430, 932], DESKTOP] as const;

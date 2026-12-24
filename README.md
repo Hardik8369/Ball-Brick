@@ -20,7 +20,13 @@ A colourful 3D brick breaker for desktop web browsers. Clear five themed levels,
   | Expert | 2 | Narrower | Faster | 10 hits |
 
   Casual walls start smaller. Expert adds armoured bricks that take two hits.
-- **Power-ups** that sometimes fall from broken bricks: a wider paddle for 10 seconds, a slower ball for 8 seconds, or an extra life. With all five lives, an extra life is worth 250 points instead.
+- **Six power-ups** that sometimes fall from broken bricks, each with its own 3D symbol:
+  - Heart: an extra life. With all five lives, it is worth 250 points instead.
+  - Three balls: the ball splits into three. You lose a life only when the last ball is lost.
+  - Flame: for 6 seconds, every ball burns straight through all bricks except the boss.
+  - Bullet: for 8 seconds, two guns on the bat fire by themselves.
+  - Bat with arrows: a wider paddle for 10 seconds.
+  - Clock: a slower ball for 8 seconds.
 - **Pausing that waits for you:** the game pauses when you switch tab or window, and a 3-2-1 countdown runs before play resumes.
 - **Four achievements** and a top score.
 - **Options** for sound, volume, screen shake, graphics and difficulty, remembered by your browser.

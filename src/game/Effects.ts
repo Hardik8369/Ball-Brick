@@ -1,7 +1,11 @@
 import * as THREE from 'three';
 import { BrickBreaks, type BrokenThing } from './BrickBreaks';
+import { Glow } from './Glow';
 
 const TRAIL_LENGTH = 12;
+const MAX_TRAILS = 3;
+/** From the ball to the tip of the flame. */
+const FLAME_COLORS = [0xff9a2a, 0xff7a18, 0xff5a10, 0xf23c0c].map(color => new THREE.Color(color));
 const MAX_POPUPS = 8;
 const POPUP_LIFE = 48;
 
@@ -16,7 +20,10 @@ interface Popup {
 export class Effects {
   private readonly breaks: BrickBreaks;
   private readonly trailMesh: THREE.InstancedMesh<THREE.CircleGeometry, THREE.MeshBasicMaterial>;
-  private readonly trail: { x: number; y: number }[] = [];
+  /** Where each ball has been lately, newest first. */
+  private readonly trails = new Map<THREE.Object3D, { x: number; y: number }[]>();
+  private readonly flames = new Glow(0.72, 0.5);
+  private flicker = 0;
   private readonly popups: Popup[] = [];
   private readonly popupLayer = document.createElement('div');
   private readonly placement = new THREE.Object3D();
@@ -27,11 +34,13 @@ export class Effects {
     this.trailMesh = new THREE.InstancedMesh(
       new THREE.CircleGeometry(0.17, 16),
       new THREE.MeshBasicMaterial({ color: 0xffd75a, transparent: true, opacity: 0.2, depthWrite: false }),
-      TRAIL_LENGTH,
+      TRAIL_LENGTH * MAX_TRAILS,
     );
     this.trailMesh.frustumCulled = false;
     this.trailMesh.visible = false;
-    scene.add(this.trailMesh);
+    this.flames.mesh.renderOrder = 9;
+    this.flames.mesh.visible = false;
+    scene.add(this.trailMesh, this.flames.mesh);
     this.popupLayer.className = 'score-popups';
     for (let index = 0; index < MAX_POPUPS; index += 1) {
       const element = document.createElement('span');
@@ -49,6 +58,7 @@ export class Effects {
   /** Prepares the graphics card, so the first broken brick does not hold up the game. */
   warmUp(): void {
     this.breaks.warmUp();
+    this.flames.mesh.visible = true;
   }
 
   /** Shows a short text at a position in page pixels. */
@@ -61,27 +71,54 @@ export class Effects {
     this.placePopup(popup);
   }
 
-  /** Leaves a fading trail behind a flying ball. Pass null when the ball is not in flight. */
-  followBall(ball: { x: number; y: number } | null): void {
-    if (!ball || this.reducedMotion()) {
-      this.trail.length = 0;
-      this.trailMesh.visible = false;
-      return;
+  /** Leaves a fading trail behind every flying ball, or a flame while they burn. */
+  followBalls(balls: readonly THREE.Object3D[], burning: boolean): void {
+    const shown = this.reducedMotion() ? [] : balls;
+    for (const ball of this.trails.keys()) if (!shown.includes(ball)) this.trails.delete(ball);
+    for (const ball of shown) {
+      const trail = this.trails.get(ball) ?? [];
+      const point = trail.length < TRAIL_LENGTH ? { x: 0, y: 0 } : trail.pop()!;
+      point.x = ball.position.x;
+      point.y = ball.position.y;
+      trail.unshift(point);
+      this.trails.set(ball, trail);
     }
-    const point = this.trail.length < TRAIL_LENGTH ? { x: 0, y: 0 } : this.trail.pop()!;
-    point.x = ball.x;
-    point.y = ball.y;
-    this.trail.unshift(point);
-    this.trailMesh.visible = true;
-    this.trailMesh.count = this.trail.length;
+    this.trailMesh.visible = shown.length > 0 && !burning;
+    this.flames.mesh.visible = shown.length > 0 && burning;
+    if (this.trailMesh.visible) this.drawTrails();
+    if (this.flames.mesh.visible) this.drawFlames();
+  }
+
+  private drawTrails(): void {
+    let count = 0;
     this.placement.rotation.set(0, 0, 0);
-    this.trail.forEach((position, index) => {
-      this.placement.position.set(position.x, position.y, 0.3 - index * 0.002);
-      this.placement.scale.setScalar(1 - index / TRAIL_LENGTH);
-      this.placement.updateMatrix();
-      this.trailMesh.setMatrixAt(index, this.placement.matrix);
-    });
+    for (const trail of this.trails.values()) {
+      trail.forEach((position, index) => {
+        this.placement.position.set(position.x, position.y, 0.3 - index * 0.002);
+        this.placement.scale.setScalar(1 - index / TRAIL_LENGTH);
+        this.placement.updateMatrix();
+        this.trailMesh.setMatrixAt(count, this.placement.matrix);
+        count += 1;
+      });
+    }
+    this.trailMesh.count = count;
     this.trailMesh.instanceMatrix.needsUpdate = true;
+  }
+
+  private drawFlames(): void {
+    this.flicker += 1;
+    this.flames.begin();
+    for (const trail of this.trails.values()) {
+      trail.forEach(({ x, y }, index) => {
+        const progress = index / TRAIL_LENGTH;
+        const size = (0.95 - 0.7 * progress) * (1 + 0.16 * Math.sin(this.flicker * 0.9 + index * 2.3));
+        this.flames.add({
+          x: x + 0.07 * progress * Math.sin(this.flicker * 0.7 + index * 1.7), y, width: size, height: size,
+          color: FLAME_COLORS[Math.floor(progress * FLAME_COLORS.length)],
+        });
+      });
+    }
+    this.flames.end();
   }
 
   update(delta: number): void {
@@ -96,7 +133,7 @@ export class Effects {
 
   clear(): void {
     this.breaks.clear();
-    this.followBall(null);
+    this.followBalls([], false);
     this.popups.forEach(popup => {
       popup.age = POPUP_LIFE;
       popup.element.hidden = true;
@@ -105,7 +142,8 @@ export class Effects {
 
   dispose(): void {
     this.breaks.dispose();
-    this.scene.remove(this.trailMesh);
+    this.scene.remove(this.trailMesh, this.flames.mesh);
+    this.flames.dispose();
     this.trailMesh.geometry.dispose();
     this.trailMesh.material.dispose();
     this.trailMesh.dispose();

@@ -133,7 +133,7 @@ describe('ball speed limit of 0.18', () => {
     seedRandom(7);
     game = createHarness('expert');
     let fastest = 0;
-    autoplay(game, 30_000, () => { fastest = Math.max(fastest, game.speed()); });
+    autoplay(game, 30_000, () => { fastest = Math.max(fastest, ...game.speeds()); });
     expect(fastest).toBeGreaterThan(0.1);
     expect(fastest).toBeLessThanOrEqual(MAX_SPEED);
   });

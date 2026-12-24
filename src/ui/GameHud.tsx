@@ -4,8 +4,10 @@ import { Hearts } from './Hearts';
 import { Icon } from './Icon';
 
 const POWER_UPS = [
-  { kind: 'wide', label: 'Wide' },
-  { kind: 'slow', label: 'Slow' },
+  { kind: 'fire', label: 'Fire', icon: 'fire' },
+  { kind: 'laser', label: 'Laser', icon: 'laser' },
+  { kind: 'wide', label: 'Wide', icon: 'wide' },
+  { kind: 'slow', label: 'Slow', icon: 'slow' },
 ] as const;
 
 /** A running power-up. The id changes on every catch, which restarts its bar. */
@@ -59,12 +61,12 @@ export function GameHud({ ref, level, levelName, score, lives, bricks, boss, tim
             <b>{levelName}</b>
           </div>
         )}
-        {POWER_UPS.map(({ kind, label }) => {
+        {POWER_UPS.map(({ kind, label, icon }) => {
           const timer = timers[kind];
           return timer && (
             <div className={`hud-bar hud-timer hud-timer-${kind}`} key={kind}>
               <span className="timer-fill" key={timer.id} style={{ '--duration': `${timer.durationMs}ms` } as CSSProperties} />
-              <b><Icon name={kind} />{label}</b>
+              <b><Icon name={icon} />{label}</b>
             </div>
           );
         })}

@@ -113,7 +113,7 @@ export function OptionsPanel(props: OptionsPanelProps) {
         <ul className="help">
           <li>Tap, click or press any key to launch the ball.</li>
           <li>Move the bat with your mouse or finger, the arrow buttons, or the left and right keys.</li>
-          <li>Catch falling gems for power-ups.</li>
+          <li>Catch falling symbols for power-ups.</li>
           <li>Clear all five levels, then beat the Brick Boss.</li>
         </ul>
       )}

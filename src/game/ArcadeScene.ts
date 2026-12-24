@@ -8,14 +8,25 @@ import { Cracks } from './Cracks';
 import { Effects } from './Effects';
 import { Glow } from './Glow';
 import { DEFAULT_GRAPHICS, GRAPHICS_SETTINGS, type GraphicsQuality } from './graphics';
+import { Laser, type BulletHit } from './Laser';
 import { MenuStage } from './MenuStage';
+import { MAX_TURN, POWER_UP_KINDS, pickPowerUp, POWER_UPS, PowerSymbols, type PowerUpKind } from './PowerSymbols';
 import { SLOW_MOTION_MS, SlowMotion } from './SlowMotion';
 import { createEnvironment, createPanelTexture, richColor, surfaceMaterial } from './surfaces';
 import { LAGOON, rowSurface, themeForLevel, type LevelTheme } from './theme';
-import { addToyLights, createBall, createBoss, createPaddle, disposeTree, toyBox } from './toys';
+import { addToyLights, createBall, createBoss, createPaddle, disposeTree, setBurning, toyBox } from './toys';
 
-const WIDE_DURATION_MS = 10_000;
-const SLOW_DURATION_MS = 8_000;
+export type TimedPowerUp = 'wide' | 'slow' | 'fire' | 'laser';
+const POWER_UP_DURATION_MS: Record<TimedPowerUp, number> = { wide: 10_000, slow: 8_000, fire: 6_000, laser: 8_000 };
+const TIMED_POWER_UPS = Object.keys(POWER_UP_DURATION_MS) as TimedPowerUp[];
+/** Chance that a broken brick drops a power-up. */
+const DROP_CHANCE = 0.2;
+const MAX_BALLS = 3;
+/** How far a new ball turns away from the one it splits from, and the flattest path it may take. In radians. */
+const SPLIT_ANGLE = 0.45;
+const FLATTEST_ANGLE = 1;
+/** In front of the bricks, so a falling symbol is never hidden. */
+const SYMBOL_DEPTH = 0.8;
 const BRICK_WIDTH = 0.72;
 const BRICK_HEIGHT = 0.34;
 const BRICK_THICKNESS = 0.34;
@@ -38,12 +49,18 @@ const PANEL_BRIGHTNESS = 2.4;
 export type { Difficulty };
 
 type Brick = THREE.Mesh<THREE.BufferGeometry, THREE.MeshStandardMaterial>;
-type PowerUpKind = 'wide' | 'life' | 'slow';
-type PowerUpMesh = THREE.Mesh<THREE.OctahedronGeometry, THREE.MeshStandardMaterial>;
+
+interface Ball {
+  mesh: ReturnType<typeof createBall>;
+  velocityX: number;
+  velocityY: number;
+}
 
 interface FallingPowerUp {
-  mesh: PowerUpMesh;
+  mesh: THREE.Group;
   kind: PowerUpKind;
+  /** Frames since it dropped, for its gentle turning. */
+  age: number;
 }
 
 export interface ArcadeCallbacks {
@@ -62,8 +79,6 @@ export interface ArcadeCallbacks {
   /** Reports that the picture slows down for this long, because the boss was defeated. */
   onSlowMotion?: (durationMs: number) => void;
 }
-
-export type TimedPowerUp = 'wide' | 'slow';
 
 /** How the page wants the scene drawn. None of this affects the game itself. */
 export interface ArcadeView {
@@ -88,7 +103,8 @@ export class ArcadeScene {
   private readonly callbacks: ArcadeCallbacks;
   private readonly effects: Effects;
   private readonly menuStage: MenuStage;
-  private ball: ReturnType<typeof createBall> | null = null;
+  /** The balls in play. There is always at least one once a game has started. */
+  private balls: Ball[] = [];
   private paddle: ReturnType<typeof createPaddle> | null = null;
   /** Shown during games. The walls inside it are only visible when the screen is wide enough to need them. */
   private readonly sideWalls = new THREE.Group();
@@ -107,6 +123,8 @@ export class ArcadeScene {
   private readonly glow = new Glow(-0.38, 0.34);
   private readonly ballGlow = new Glow(BALL_DEPTH, 0.38);
   private readonly ballGlowColor = new THREE.Color(0xfff1cf);
+  private readonly fireGlowColor = new THREE.Color(0xff6a14);
+  private readonly symbolColors = Object.fromEntries(POWER_UP_KINDS.map(kind => [kind, new THREE.Color(POWER_UPS[kind].color)])) as Record<PowerUpKind, THREE.Color>;
   private readonly environments = new Map<LevelTheme, THREE.Texture>();
   private readonly cracks = new Cracks(BRICK_WIDTH, BRICK_HEIGHT, BRICK_CORNER, BALL_DEPTH + BRICK_THICKNESS / 2);
   private readonly slowMotion = new SlowMotion();
@@ -117,7 +135,8 @@ export class ArcadeScene {
   private readonly topRail = new THREE.Mesh(toyBox(1, WALL_THICKNESS, 0.5, 0.1), this.wallMaterial);
   private readonly brickGeometry = toyBox(BRICK_WIDTH, BRICK_HEIGHT, BRICK_THICKNESS, BRICK_CORNER).translate(0, 0, BALL_DEPTH);
   private readonly brickMaterials = new Map<string, THREE.MeshStandardMaterial>();
-  private readonly powerUpGeometry = new THREE.OctahedronGeometry(0.25);
+  private readonly symbols = new PowerSymbols();
+  private readonly laser = new Laser(this.scene, BALL_DEPTH, () => this.callbacks.onSound('laser'));
   /** One of everything that only appears later, drawn once too small to see, so its first appearance does not hold up the game. */
   private readonly warmUpProps = this.createWarmUpProps();
   private readonly stripeMaterial = new THREE.MeshBasicMaterial({ color: LAGOON.wallStripe });
@@ -136,11 +155,11 @@ export class ArcadeScene {
   private lives = STARTING_LIVES;
   private level = 1;
   private difficulty: Difficulty = 'standard';
-  private wideUntil = 0;
-  private slowUntil = 0;
+  /** When each timed power-up ends, or 0 while it is not active. */
+  private readonly endsAt: Record<TimedPowerUp, number> = { wide: 0, slow: 0, fire: 0, laser: 0 };
+  /** Multi-ball was caught while the ball waited on the bat, so it splits when it is launched. */
+  private splitOnLaunch = false;
   private pausedAt = 0;
-  private velocityX = 0;
-  private velocityY = 0;
   private paddleTargetX = 0;
   private leftPressed = false;
   private rightPressed = false;
@@ -204,8 +223,11 @@ export class ArcadeScene {
   start(difficulty: Difficulty = 'standard'): void {
     this.inGame = true;
     this.ensurePaddleAndBall();
+    this.keepOneBall();
     this.removeBricks();
     this.removePowerUps();
+    this.laser.switchOff();
+    this.laser.clearBullets();
     this.effects.clear();
     this.slowMotion.stop();
     this.stretchedMs = 0;
@@ -214,8 +236,7 @@ export class ArcadeScene {
     const settings = DIFFICULTY_SETTINGS[difficulty];
     this.lives = settings.lives;
     this.level = 1;
-    this.wideUntil = 0;
-    this.slowUntil = 0;
+    TIMED_POWER_UPS.forEach(kind => { this.endsAt[kind] = 0; });
     this.pausedAt = 0;
     this.paddle!.scale.x = settings.paddleScale;
     this.createBricks();
@@ -227,8 +248,7 @@ export class ArcadeScene {
     this.callbacks.onLivesChange(this.lives);
     this.callbacks.onLevelChange(this.level);
     this.callbacks.onBossHealthChange(0, 0);
-    this.callbacks.onTimedPowerUp?.('wide', 0);
-    this.callbacks.onTimedPowerUp?.('slow', 0);
+    TIMED_POWER_UPS.forEach(kind => this.callbacks.onTimedPowerUp?.(kind, 0));
     this.prepareServe();
   }
 
@@ -238,8 +258,10 @@ export class ArcadeScene {
     this.effects.clear();
     this.slowMotion.stop();
     this.pausedAt = 0;
-    if (this.ball) this.ball.visible = false;
+    this.balls.forEach(({ mesh }) => { mesh.visible = false; });
     if (this.paddle) this.paddle.visible = false;
+    this.laser.switchOff();
+    this.laser.clearBullets();
     this.sideWalls.visible = false;
     this.fieldFrame.visible = false;
     this.bricks.forEach(brick => { brick.visible = false; });
@@ -255,11 +277,10 @@ export class ArcadeScene {
   }
 
   resume(): void {
-    if (!this.ball || !this.paddle) return;
+    if (!this.paddle) return;
     if (this.pausedAt) {
       const pausedDuration = performance.now() - this.pausedAt;
-      if (this.wideUntil) this.wideUntil += pausedDuration;
-      if (this.slowUntil) this.slowUntil += pausedDuration;
+      TIMED_POWER_UPS.forEach(kind => { if (this.endsAt[kind]) this.endsAt[kind] += pausedDuration; });
       this.pausedAt = 0;
     }
     this.playing = true;
@@ -277,6 +298,8 @@ export class ArcadeScene {
     window.removeEventListener('blur', this.onBlur);
     this.removeBricks();
     this.removePowerUps();
+    this.laser.dispose();
+    this.symbols.dispose();
     this.effects.dispose();
     this.menuStage.dispose();
     this.glow.dispose();
@@ -288,23 +311,18 @@ export class ArcadeScene {
     disposeTree(this.scene);
     this.brickGeometry.dispose();
     this.brickMaterials.forEach(material => material.dispose());
-    this.powerUpGeometry.dispose();
     this.renderer.dispose();
     this.renderer.domElement.remove();
   }
 
   private ensurePaddleAndBall(): void {
-    if (!this.ball) {
-      this.ball = createBall();
-      this.scene.add(this.ball);
-    }
+    if (this.balls.length === 0) this.addBall(0, 0);
     if (!this.paddle) {
       this.paddle = createPaddle(BALL_DEPTH);
       this.paddle.traverse(part => { part.castShadow = true; });
-      this.ball.castShadow = true;
       this.scene.add(this.paddle);
     }
-    this.ball.visible = true;
+    this.balls.forEach(({ mesh }) => { mesh.visible = true; });
     this.paddle.visible = true;
     this.sideWalls.visible = true;
     this.fieldFrame.visible = true;
@@ -422,8 +440,8 @@ export class ArcadeScene {
     const props = new THREE.Group();
     const metal = new THREE.Mesh(this.brickGeometry, surfaceMaterial('metal', 0xffffff));
     metal.receiveShadow = true;
-    props.add(metal, new THREE.Mesh(this.powerUpGeometry, surfaceMaterial('paint', 0xffffff, false)), this.cracks.create());
-    props.children.forEach(prop => { prop.frustumCulled = false; });
+    props.add(metal, this.cracks.create(), this.laser.guns.clone(), this.laser.createSample(), ...POWER_UP_KINDS.map(kind => this.symbols.create(kind)));
+    props.traverse(prop => { prop.visible = true; prop.frustumCulled = false; });
     props.scale.setScalar(1e-5);
     props.visible = false;
     return props;
@@ -442,10 +460,7 @@ export class ArcadeScene {
   }
 
   private removePowerUps(): void {
-    for (const powerUp of this.powerUps) {
-      this.scene.remove(powerUp.mesh);
-      powerUp.mesh.material.dispose();
-    }
+    this.powerUps.forEach(powerUp => this.scene.remove(powerUp.mesh));
     this.powerUps = [];
   }
 
@@ -477,11 +492,9 @@ export class ArcadeScene {
       this.paddle.position.y = -this.viewHeight / 2 + 1.05;
       this.keepPaddleInside();
     }
-    if (this.ball && this.paddle) {
-      const maxBallX = this.playWidth / 2 - BALL_RADIUS;
-      this.ball.position.x = this.ballInFlight
-        ? this.clamp(this.ball.position.x, -maxBallX, maxBallX)
-        : this.paddle.position.x;
+    const maxBallX = this.playWidth / 2 - BALL_RADIUS;
+    for (const { mesh } of this.balls) {
+      mesh.position.x = this.ballInFlight || !this.paddle ? this.clamp(mesh.position.x, -maxBallX, maxBallX) : this.paddle.position.x;
     }
   };
 
@@ -534,6 +547,12 @@ export class ArcadeScene {
   private onKeyDown = (event: KeyboardEvent): void => {
     // Leave keyboard navigation of the page's buttons alone.
     if (event.key === 'Tab') return;
+    // TEMPORARY: keys 1 to 6 drop each power-up, to try them out.
+    const wanted = (['life', 'multi', 'fire', 'laser', 'wide', 'slow'] as const)[Number(event.key) - 1];
+    if (this.playing && this.paddle && wanted) {
+      this.dropPowerUp(this.paddle.position.x, 0, wanted);
+      return;
+    }
     if ((event.key === 'Enter' || event.key === ' ') && event.target instanceof Element && event.target.closest('button')) return;
     if (this.playing && !this.ballInFlight && event.key !== 'Escape' && event.key !== 'Shift' && event.key !== 'Control' && event.key !== 'Alt') {
       this.launchBall();
@@ -566,31 +585,70 @@ export class ArcadeScene {
     this.rightPressed = false;
   };
 
+  private addBall(velocityX: number, velocityY: number, position?: THREE.Vector3): void {
+    const mesh = createBall();
+    mesh.castShadow = true;
+    if (position) mesh.position.copy(position);
+    this.scene.add(mesh);
+    this.balls.push({ mesh, velocityX, velocityY });
+  }
+
+  private removeBall(ball: Ball): void {
+    this.balls.splice(this.balls.indexOf(ball), 1);
+    this.scene.remove(ball.mesh);
+    disposeTree(ball.mesh);
+  }
+
+  private keepOneBall(): void {
+    this.balls.slice(1).forEach(ball => this.removeBall(ball));
+    this.splitOnLaunch = false;
+  }
+
+  /** Splits a ball until three are in play. The new ones keep its speed and fan out to both sides. */
+  private splitBall(): void {
+    const { mesh, velocityX, velocityY } = this.balls[0];
+    const speed = Math.hypot(velocityX, velocityY);
+    const angle = Math.atan2(velocityX, Math.abs(velocityY));
+    for (const turn of [SPLIT_ANGLE, -SPLIT_ANGLE]) {
+      if (this.balls.length >= MAX_BALLS) return;
+      // A path that would be too flat goes to the other side of the ball instead.
+      const newAngle = Math.abs(angle + turn) > FLATTEST_ANGLE ? angle - 2 * turn : angle + turn;
+      this.addBall(Math.sin(newAngle) * speed, Math.cos(newAngle) * speed * (velocityY < 0 ? -1 : 1), mesh.position);
+    }
+  }
+
+  private placeOnBat(ball: Ball): void {
+    ball.mesh.position.set(this.paddle!.position.x, this.paddle!.position.y + 0.45, BALL_DEPTH);
+  }
+
   private prepareServe(): void {
-    if (!this.ball || !this.paddle) return;
-    this.ball.position.set(this.paddle.position.x, this.paddle.position.y + 0.45, BALL_DEPTH);
-    this.velocityX = 0;
-    this.velocityY = 0;
+    if (!this.paddle) return;
+    const [ball] = this.balls;
+    this.placeOnBat(ball);
+    ball.velocityX = 0;
+    ball.velocityY = 0;
     this.ballInFlight = false;
     this.callbacks.onBallReady(true);
   }
 
   private launchBall(): void {
-    if (!this.ball || !this.paddle || !this.playing || this.ballInFlight) return;
+    if (!this.paddle || !this.playing || this.ballInFlight) return;
+    const [ball] = this.balls;
     const settings = DIFFICULTY_SETTINGS[this.difficulty];
     const speed = Math.min(MAX_BALL_SPEED, settings.speed + (this.level - 1) * settings.speedPerLevel);
-    const slowFactor = this.slowUntil ? SLOW_FACTOR : 1;
-    this.velocityX = (Math.random() < 0.5 ? -1 : 1) * speed * 0.48 * slowFactor;
-    this.velocityY = Math.sqrt(speed * speed - (speed * 0.48) ** 2) * slowFactor;
+    const slowFactor = this.endsAt.slow ? SLOW_FACTOR : 1;
+    ball.velocityX = (Math.random() < 0.5 ? -1 : 1) * speed * 0.48 * slowFactor;
+    ball.velocityY = Math.sqrt(speed * speed - (speed * 0.48) ** 2) * slowFactor;
     this.ballInFlight = true;
+    if (this.splitOnLaunch) this.splitBall();
+    this.splitOnLaunch = false;
     this.callbacks.onBallReady(false);
     this.callbacks.onSound('launch');
   }
 
   private step(delta: number, timestamp: number): void {
-    if (!this.ball || !this.paddle || !this.playing) return;
+    if (!this.paddle || !this.playing) return;
     this.updatePowerUps(delta, timestamp);
-    const halfPaddle = 0.95 * this.paddle.scale.x;
     const maxPaddleX = this.maxPaddleX();
     if (this.leftPressed) this.paddleTargetX -= 0.16 * delta;
     if (this.rightPressed) this.paddleTargetX += 0.16 * delta;
@@ -599,101 +657,140 @@ export class ArcadeScene {
     // A paddle that widens beside a wall would otherwise poke through it for a few frames.
     if (this.hasSideWalls()) this.keepPaddleInside();
 
+    this.laser.update(delta, this.paddle, this.viewHeight / 2, bullet => this.hitWithBullet(bullet, timestamp));
+    if (!this.playing) return;
+
     if (!this.ballInFlight) {
-      this.ball.position.set(this.paddle.position.x, this.paddle.position.y + 0.45, BALL_DEPTH);
+      this.placeOnBat(this.balls[0]);
       return;
     }
+    for (const ball of [...this.balls]) {
+      this.moveBall(ball, delta, timestamp);
+      if (!this.playing) return;
+    }
+  }
 
-    this.ball.position.x += this.velocityX * delta;
-    this.ball.position.y += this.velocityY * delta;
+  private moveBall(ball: Ball, delta: number, timestamp: number): void {
+    if (!this.paddle) return;
+    const { position } = ball.mesh;
+    position.x += ball.velocityX * delta;
+    position.y += ball.velocityY * delta;
     const radius = BALL_RADIUS;
     const leftEdge = -this.playWidth / 2 + radius;
     const rightEdge = this.playWidth / 2 - radius;
     const topEdge = this.viewHeight / 2 - radius;
-    if (this.ball.position.x < leftEdge) { this.ball.position.x = leftEdge; this.velocityX = Math.abs(this.velocityX); this.callbacks.onSound('wall'); }
-    if (this.ball.position.x > rightEdge) { this.ball.position.x = rightEdge; this.velocityX = -Math.abs(this.velocityX); this.callbacks.onSound('wall'); }
-    if (this.ball.position.y > topEdge) { this.ball.position.y = topEdge; this.velocityY = -Math.abs(this.velocityY); this.callbacks.onSound('wall'); }
+    if (position.x < leftEdge) { position.x = leftEdge; ball.velocityX = Math.abs(ball.velocityX); this.callbacks.onSound('wall'); }
+    if (position.x > rightEdge) { position.x = rightEdge; ball.velocityX = -Math.abs(ball.velocityX); this.callbacks.onSound('wall'); }
+    if (position.y > topEdge) { position.y = topEdge; ball.velocityY = -Math.abs(ball.velocityY); this.callbacks.onSound('wall'); }
 
+    const halfPaddle = 0.95 * this.paddle.scale.x;
     const paddleTop = this.paddle.position.y + 0.22;
-    if (this.velocityY < 0 && this.ball.position.y - radius <= paddleTop &&
-      this.ball.position.y > this.paddle.position.y - 0.2 &&
-      Math.abs(this.ball.position.x - this.paddle.position.x) < halfPaddle + radius) {
-      const hitOffset = this.clamp((this.ball.position.x - this.paddle.position.x) / halfPaddle, -1, 1);
+    if (ball.velocityY < 0 && position.y - radius <= paddleTop &&
+      position.y > this.paddle.position.y - 0.2 &&
+      Math.abs(position.x - this.paddle.position.x) < halfPaddle + radius) {
+      const hitOffset = this.clamp((position.x - this.paddle.position.x) / halfPaddle, -1, 1);
       // Cap the un-slowed speed so the ball is not too fast once a slow power-up expires.
-      const slowFactor = this.slowUntil ? SLOW_FACTOR : 1;
-      const speed = Math.min(MAX_BALL_SPEED, Math.hypot(this.velocityX, this.velocityY) / slowFactor + 0.003) * slowFactor;
+      const slowFactor = this.endsAt.slow ? SLOW_FACTOR : 1;
+      const speed = Math.min(MAX_BALL_SPEED, Math.hypot(ball.velocityX, ball.velocityY) / slowFactor + 0.003) * slowFactor;
       const angle = hitOffset * 0.9;
-      this.velocityX = Math.sin(angle) * speed;
-      this.velocityY = Math.cos(angle) * speed;
-      this.ball.position.y = paddleTop + radius;
+      ball.velocityX = Math.sin(angle) * speed;
+      ball.velocityY = Math.cos(angle) * speed;
+      position.y = paddleTop + radius;
       this.callbacks.onSound('paddle');
     }
 
-    this.hitBrick(radius, timestamp);
+    this.hitWithBall(ball, radius, timestamp);
     if (!this.playing) return;
-    if (this.ball.position.y < -this.viewHeight / 2 - 0.25) {
-      this.lives -= 1;
-      this.callbacks.onLivesChange(this.lives);
-      this.callbacks.onSound('lifeLost');
-      if (this.lives <= 0) {
-        this.finish('lost');
-      } else {
-        this.prepareServe();
-      }
+    if (position.y < -this.viewHeight / 2 - 0.25) this.loseBall(ball);
+  }
+
+  private loseBall(ball: Ball): void {
+    if (this.balls.length > 1) {
+      this.removeBall(ball);
+      return;
+    }
+    this.lives -= 1;
+    this.callbacks.onLivesChange(this.lives);
+    this.callbacks.onSound('lifeLost');
+    if (this.lives <= 0) {
+      this.finish('lost');
+    } else {
+      this.prepareServe();
     }
   }
 
-  private hitBrick(radius: number, timestamp: number): void {
-    if (!this.ball) return;
-    for (let index = this.bricks.length - 1; index >= 0; index -= 1) {
-      const brick = this.bricks[index];
-      const width = Number(brick.userData.width);
-      const height = Number(brick.userData.height);
-      const overlapsX = Math.abs(this.ball.position.x - brick.position.x) < width / 2 + radius;
-      const overlapsY = Math.abs(this.ball.position.y - brick.position.y) < height / 2 + radius;
-      if (!overlapsX || !overlapsY) continue;
-      this.bounceOffBrick(brick, radius);
-      if (brick.userData.isBoss) {
-        // A ball rattling between the boss and the ceiling should not drain its health.
-        if (timestamp < Number(brick.userData.nextHitAt ?? 0)) return;
-        brick.userData.nextHitAt = timestamp + BOSS_HIT_COOLDOWN_MS;
-        if (this.view.allowsShake() && !this.view.prefersReducedMotion()) this.shakeFrames = SHAKE_FRAMES;
-      }
-      const health = Number(brick.userData.health ?? 1);
-      if (health > 1) {
-        const nextHealth = health - 1;
-        brick.userData.health = nextHealth;
-        const maxHealth = Number(brick.userData.maxHealth ?? health);
-        const damage = 1 - nextHealth / maxHealth;
-        // The boss darkens with every hit. It never gets pale, so the ball stands out in front of it.
-        if (brick.userData.isBoss) brick.material.color.setHSL(0.77 - damage * 0.08, 0.72, 0.54 - damage * 0.22);
-        else this.cracks.addTo(brick);
-        this.score += POINTS.damage;
-        this.showPoints(POINTS.damage, this.ball.position.x, brick.position.y);
-        this.callbacks.onScoreChange(this.score);
-        if (brick.userData.isBoss) this.callbacks.onBossHealthChange(nextHealth, maxHealth);
-        this.callbacks.onSound(brick.userData.isBoss ? 'boss' : 'metal');
+  private touches(brick: Brick, { x, y, halfWidth, halfHeight }: BulletHit): boolean {
+    return Math.abs(x - brick.position.x) < Number(brick.userData.width) / 2 + halfWidth &&
+      Math.abs(y - brick.position.y) < Number(brick.userData.height) / 2 + halfHeight;
+  }
+
+  private hitWithBall(ball: Ball, radius: number, timestamp: number): void {
+    const { position } = ball.mesh;
+    const { bricks } = this;
+    for (let index = bricks.length - 1; index >= 0; index -= 1) {
+      const brick = bricks[index];
+      if (!this.touches(brick, { x: position.x, y: position.y, halfWidth: radius, halfHeight: radius })) continue;
+      if (!this.endsAt.fire || brick.userData.isBoss) {
+        this.bounceOffBrick(ball, brick, radius);
+        this.damageBrick(brick, position.x, timestamp);
         return;
       }
-      this.showBreak(brick);
-      this.showPoints(POINTS.brick, brick.position.x, brick.position.y);
-      this.discardBrick(brick);
-      this.bricks.splice(index, 1);
-      this.callbacks.onBricksChange?.(this.bricks.length, this.levelBricks);
-      this.score += POINTS.brick;
+      // A fireball burns through everything in its way, and earns all the points a brick is worth.
+      while (bricks.includes(brick)) this.damageBrick(brick, position.x, timestamp);
+      // That was the last brick, so the next level has begun.
+      if (this.bricks !== bricks) return;
+    }
+  }
+
+  /** Hits the lowest brick that a bullet touches. */
+  private hitWithBullet(bullet: BulletHit, timestamp: number): boolean {
+    const touched = this.bricks.filter(brick => this.touches(brick, bullet));
+    if (touched.length === 0) return false;
+    this.damageBrick(touched.reduce((lowest, brick) => (brick.position.y < lowest.position.y ? brick : lowest)), bullet.x, timestamp);
+    return true;
+  }
+
+  /** Takes 1 health from a brick, and breaks it when that was the last. */
+  private damageBrick(brick: Brick, x: number, timestamp: number): void {
+    if (brick.userData.isBoss) {
+      // A ball rattling between the boss and the ceiling should not drain its health. Nor should several balls or bullets at once.
+      if (timestamp < Number(brick.userData.nextHitAt ?? 0)) return;
+      brick.userData.nextHitAt = timestamp + BOSS_HIT_COOLDOWN_MS;
+      if (this.view.allowsShake() && !this.view.prefersReducedMotion()) this.shakeFrames = SHAKE_FRAMES;
+    }
+    const health = Number(brick.userData.health ?? 1);
+    if (health > 1) {
+      const nextHealth = health - 1;
+      brick.userData.health = nextHealth;
+      const maxHealth = Number(brick.userData.maxHealth ?? health);
+      const damage = 1 - nextHealth / maxHealth;
+      // The boss darkens with every hit. It never gets pale, so the ball stands out in front of it.
+      if (brick.userData.isBoss) brick.material.color.setHSL(0.77 - damage * 0.08, 0.72, 0.54 - damage * 0.22);
+      else this.cracks.addTo(brick);
+      this.score += POINTS.damage;
+      this.showPoints(POINTS.damage, x, brick.position.y);
       this.callbacks.onScoreChange(this.score);
-      this.callbacks.onSound(brick.userData.isBoss ? 'bossBreak' : brick.userData.surface as BreakableSurface);
-      if (brick.userData.isBoss) {
-        this.callbacks.onBossHealthChange(0, 0);
-        if (!this.view.prefersReducedMotion()) {
-          this.slowMotion.start();
-          this.callbacks.onSlowMotion?.(SLOW_MOTION_MS);
-        }
-      }
-      if (Math.random() < 0.2) this.dropPowerUp(brick.position.x, brick.position.y);
-      if (this.bricks.length === 0) this.nextLevel();
+      if (brick.userData.isBoss) this.callbacks.onBossHealthChange(nextHealth, maxHealth);
+      this.callbacks.onSound(brick.userData.isBoss ? 'boss' : 'metal');
       return;
     }
+    this.showBreak(brick);
+    this.showPoints(POINTS.brick, brick.position.x, brick.position.y);
+    this.discardBrick(brick);
+    this.bricks.splice(this.bricks.indexOf(brick), 1);
+    this.callbacks.onBricksChange?.(this.bricks.length, this.levelBricks);
+    this.score += POINTS.brick;
+    this.callbacks.onScoreChange(this.score);
+    this.callbacks.onSound(brick.userData.isBoss ? 'bossBreak' : brick.userData.surface as BreakableSurface);
+    if (brick.userData.isBoss) {
+      this.callbacks.onBossHealthChange(0, 0);
+      if (!this.view.prefersReducedMotion()) {
+        this.slowMotion.start();
+        this.callbacks.onSlowMotion?.(SLOW_MOTION_MS);
+      }
+    }
+    if (Math.random() < DROP_CHANCE) this.dropPowerUp(brick.position.x, brick.position.y, this.choosePowerUp());
+    if (this.bricks.length === 0) this.nextLevel();
   }
 
   private showBreak({ position, material, userData }: Brick): void {
@@ -702,64 +799,71 @@ export class ArcadeScene {
   }
 
   /** Reflects the ball off the face it entered through and moves it clear of the brick. */
-  private bounceOffBrick(brick: Brick, radius: number): void {
-    if (!this.ball) return;
-    const offsetX = this.ball.position.x - brick.position.x;
-    const offsetY = this.ball.position.y - brick.position.y;
+  private bounceOffBrick(ball: Ball, brick: Brick, radius: number): void {
+    const { position } = ball.mesh;
+    const offsetX = position.x - brick.position.x;
+    const offsetY = position.y - brick.position.y;
     const reachX = Number(brick.userData.width) / 2 + radius;
     const reachY = Number(brick.userData.height) / 2 + radius;
     // The axis that started overlapping most recently is the one that was hit.
-    const enteredXAgo = offsetX * this.velocityX < 0 ? (reachX - Math.abs(offsetX)) / Math.abs(this.velocityX) : Infinity;
-    const enteredYAgo = offsetY * this.velocityY < 0 ? (reachY - Math.abs(offsetY)) / Math.abs(this.velocityY) : Infinity;
+    const enteredXAgo = offsetX * ball.velocityX < 0 ? (reachX - Math.abs(offsetX)) / Math.abs(ball.velocityX) : Infinity;
+    const enteredYAgo = offsetY * ball.velocityY < 0 ? (reachY - Math.abs(offsetY)) / Math.abs(ball.velocityY) : Infinity;
     if (enteredXAgo < enteredYAgo) {
       const side = Math.sign(offsetX);
-      this.velocityX = side * Math.abs(this.velocityX);
-      this.ball.position.x = brick.position.x + side * reachX;
+      ball.velocityX = side * Math.abs(ball.velocityX);
+      // Beside the bricks, a phone screen has less room than the ball needs.
+      const maxBallX = this.playWidth / 2 - radius;
+      position.x = this.clamp(brick.position.x + side * reachX, -maxBallX, maxBallX);
     } else {
       const side = offsetY < 0 ? -1 : 1;
-      this.velocityY = side * Math.abs(this.velocityY);
-      this.ball.position.y = brick.position.y + side * reachY;
+      ball.velocityY = side * Math.abs(ball.velocityY);
+      position.y = brick.position.y + side * reachY;
     }
   }
 
-  private dropPowerUp(x: number, y: number): void {
-    const kinds: PowerUpKind[] = ['wide', 'life', 'slow'];
-    const kind = kinds[Math.floor(Math.random() * kinds.length)];
-    const color = kind === 'wide' ? 0x2fe0ac : kind === 'life' ? 0xff5f7e : 0x62b8ff;
-    const material = surfaceMaterial('paint', color, false);
-    material.emissive.set(color).multiplyScalar(0.5);
-    const mesh = new THREE.Mesh(this.powerUpGeometry, material);
-    mesh.position.set(x, y, 0.45);
-    mesh.castShadow = true;
+  private choosePowerUp(): PowerUpKind {
+    return pickPowerUp(this.difficulty, Math.random());
+  }
+
+  private dropPowerUp(x: number, y: number, kind: PowerUpKind): void {
+    const mesh = this.symbols.create(kind);
+    mesh.position.set(x, y, SYMBOL_DEPTH);
     this.scene.add(mesh);
-    this.powerUps.push({ mesh, kind });
+    this.powerUps.push({ mesh, kind, age: 0 });
+  }
+
+  private endPowerUp(kind: TimedPowerUp): void {
+    this.endsAt[kind] = 0;
+    if (kind === 'wide') this.paddle!.scale.x = DIFFICULTY_SETTINGS[this.difficulty].paddleScale;
+    if (kind === 'slow') {
+      for (const ball of this.balls) {
+        ball.velocityX /= SLOW_FACTOR;
+        ball.velocityY /= SLOW_FACTOR;
+      }
+    }
+    if (kind === 'laser') this.laser.switchOff();
+    this.callbacks.onTimedPowerUp?.(kind, 0);
   }
 
   private updatePowerUps(delta: number, timestamp: number): void {
     if (!this.paddle) return;
-    if (this.wideUntil && timestamp >= this.wideUntil) {
-      this.paddle.scale.x = DIFFICULTY_SETTINGS[this.difficulty].paddleScale;
-      this.wideUntil = 0;
-      this.callbacks.onTimedPowerUp?.('wide', 0);
-    }
-    if (this.slowUntil && timestamp >= this.slowUntil) {
-      this.velocityX /= SLOW_FACTOR;
-      this.velocityY /= SLOW_FACTOR;
-      this.slowUntil = 0;
-      this.callbacks.onTimedPowerUp?.('slow', 0);
+    for (const kind of TIMED_POWER_UPS) {
+      if (this.endsAt[kind] && timestamp >= this.endsAt[kind]) this.endPowerUp(kind);
     }
 
+    const turns = !this.view.prefersReducedMotion();
     for (let index = this.powerUps.length - 1; index >= 0; index -= 1) {
       const powerUp = this.powerUps[index];
-      powerUp.mesh.position.y -= 0.055 * delta;
-      powerUp.mesh.rotation.x += 0.035 * delta;
-      powerUp.mesh.rotation.y += 0.06 * delta;
-      const caught = powerUp.mesh.position.y <= this.paddle.position.y + 0.32 &&
-        Math.abs(powerUp.mesh.position.x - this.paddle.position.x) < 0.95 * this.paddle.scale.x + 0.27;
+      const { position, rotation } = powerUp.mesh;
+      powerUp.age += delta;
+      position.y -= 0.055 * delta;
+      rotation.y = turns ? Math.sin(powerUp.age * 0.055) * MAX_TURN : 0;
+      const caught = position.y <= this.paddle.position.y + 0.32 &&
+        Math.abs(position.x - this.paddle.position.x) < 0.95 * this.paddle.scale.x + 0.27;
       if (caught) {
         this.activatePowerUp(powerUp.kind, timestamp);
         this.removePowerUp(index);
-      } else if (powerUp.mesh.position.y < -this.viewHeight / 2 - 0.3) {
+      } else if (position.y < -this.viewHeight / 2 - 0.3) {
         this.removePowerUp(index);
       }
     }
@@ -769,39 +873,44 @@ export class ArcadeScene {
     if (!this.paddle) return;
     this.callbacks.onPowerUpCollected();
     this.callbacks.onSound('powerup');
-    if (kind === 'wide') {
-      this.paddle.scale.x = 1.5;
-      this.wideUntil = timestamp + WIDE_DURATION_MS;
-      this.callbacks.onTimedPowerUp?.('wide', WIDE_DURATION_MS);
-      this.callbacks.onPowerUp('Wide paddle! It lasts 10 seconds.');
-      return;
-    }
     if (kind === 'life') {
-      if (this.lives < MAX_LIVES) {
-        this.lives += 1;
-        this.callbacks.onLivesChange(this.lives);
-        this.callbacks.onPowerUp('Extra life collected!');
-      } else {
-        this.score += POINTS.lifeBonus;
-        this.callbacks.onScoreChange(this.score);
-        this.callbacks.onPowerUp('Life bonus: +250 points!');
-      }
+      this.addLife();
       return;
     }
-    if (!this.slowUntil) {
-      this.velocityX *= SLOW_FACTOR;
-      this.velocityY *= SLOW_FACTOR;
+    this.callbacks.onPowerUp(POWER_UPS[kind].name);
+    if (kind === 'multi') {
+      if (this.ballInFlight) this.splitBall();
+      else this.splitOnLaunch = true;
+      return;
     }
-    this.slowUntil = timestamp + SLOW_DURATION_MS;
-    this.callbacks.onTimedPowerUp?.('slow', SLOW_DURATION_MS);
-    this.callbacks.onPowerUp('Slow ball! It lasts 8 seconds.');
+    if (kind === 'wide') this.paddle.scale.x = 1.5;
+    if (kind === 'slow' && !this.endsAt.slow) {
+      for (const ball of this.balls) {
+        ball.velocityX *= SLOW_FACTOR;
+        ball.velocityY *= SLOW_FACTOR;
+      }
+    }
+    if (kind === 'laser') this.laser.switchOn();
+    // Catching one that is already active starts its time again.
+    this.endsAt[kind] = timestamp + POWER_UP_DURATION_MS[kind];
+    this.callbacks.onTimedPowerUp?.(kind, POWER_UP_DURATION_MS[kind]);
+  }
+
+  private addLife(): void {
+    if (this.lives < MAX_LIVES) {
+      this.lives += 1;
+      this.callbacks.onLivesChange(this.lives);
+      this.callbacks.onPowerUp(POWER_UPS.life.name);
+      return;
+    }
+    this.score += POINTS.lifeBonus;
+    this.callbacks.onScoreChange(this.score);
+    this.callbacks.onPowerUp(`+${POINTS.lifeBonus} POINTS!`);
   }
 
   private removePowerUp(index: number): void {
     const [powerUp] = this.powerUps.splice(index, 1);
-    if (!powerUp) return;
-    this.scene.remove(powerUp.mesh);
-    powerUp.mesh.material.dispose();
+    if (powerUp) this.scene.remove(powerUp.mesh);
   }
 
   private nextLevel(): void {
@@ -817,11 +926,18 @@ export class ArcadeScene {
     this.callbacks.onSound('level');
     this.removeBricks();
     this.createBricks();
-    const slowFactor = this.slowUntil ? SLOW_FACTOR : 1;
-    const speed = Math.min(MAX_BALL_SPEED, Math.hypot(this.velocityX, this.velocityY) / slowFactor + 0.012);
-    const direction = this.velocityX < 0 ? -1 : 1;
-    this.velocityX = direction * speed * 0.48 * slowFactor;
-    this.velocityY = Math.sqrt(speed * speed - (speed * 0.48) ** 2) * slowFactor;
+    this.laser.clearBullets();
+    // A bullet can end the level while the ball still waits on the bat.
+    if (!this.ballInFlight) return;
+    const slowFactor = this.endsAt.slow ? SLOW_FACTOR : 1;
+    this.balls.forEach((ball, index) => {
+      const speed = Math.min(MAX_BALL_SPEED, Math.hypot(ball.velocityX, ball.velocityY) / slowFactor + 0.012);
+      const direction = ball.velocityX < 0 ? -1 : 1;
+      // Each ball leaves at its own angle, so no two fly as one.
+      const sideways = 0.48 - index * 0.14;
+      ball.velocityX = direction * speed * sideways * slowFactor;
+      ball.velocityY = Math.sqrt(speed * speed - (speed * sideways) ** 2) * slowFactor;
+    });
   }
 
   private finish(result: SessionResult): void {
@@ -864,7 +980,7 @@ export class ArcadeScene {
   }
 
   private movingThings(): THREE.Object3D[] {
-    return [this.ball, this.paddle, ...this.powerUps.map(powerUp => powerUp.mesh)].filter(thing => thing !== null);
+    return [...this.balls.map(({ mesh }) => mesh), ...(this.paddle ? [this.paddle] : []), ...this.powerUps.map(({ mesh }) => mesh), ...this.laser.bullets];
   }
 
   private rememberPlaces(): void {
@@ -879,7 +995,10 @@ export class ArcadeScene {
       thing.position.lerpVectors(thing.userData.previous as THREE.Vector3, places[index], this.slowMotion.between);
     });
 
-    if (this.playing) this.effects.followBall(this.ballInFlight && this.ball ? this.ball.position : null);
+    const burning = this.endsAt.fire > 0;
+    this.balls.forEach(({ mesh }) => setBurning(mesh, burning));
+    if (this.playing) this.effects.followBalls(this.ballInFlight ? this.balls.map(({ mesh }) => mesh) : [], burning);
+    if (this.paddle) this.laser.follow(this.paddle);
     // Effects also finish while the game is paused, so nothing hangs in mid-air.
     this.effects.update(delta);
     this.updateGlow();
@@ -891,15 +1010,19 @@ export class ArcadeScene {
 
   private updateGlow(): void {
     this.ballGlow.begin();
-    if (this.ball?.visible) this.ballGlow.add({ x: this.ball.position.x, y: this.ball.position.y, width: 1.15, height: 1.15, color: this.ballGlowColor });
+    const burning = this.endsAt.fire > 0;
+    const size = burning ? 1.5 : 1.15;
+    for (const { mesh } of this.balls) {
+      if (mesh.visible) this.ballGlow.add({ x: mesh.position.x, y: mesh.position.y, width: size, height: size, color: burning ? this.fireGlowColor : this.ballGlowColor });
+    }
     this.ballGlow.end();
     if (!this.glow.mesh.visible) return;
     this.glow.begin();
     for (const { position, material, userData } of this.bricks) {
       this.glow.add({ x: position.x, y: position.y, width: Number(userData.width) + 1.5, height: Number(userData.height) + 1.3, color: material.color });
     }
-    for (const { mesh } of this.powerUps) {
-      this.glow.add({ x: mesh.position.x, y: mesh.position.y, width: 2.2, height: 2.2, color: mesh.material.color });
+    for (const { mesh, kind } of this.powerUps) {
+      this.glow.add({ x: mesh.position.x, y: mesh.position.y, width: 2.2, height: 2.2, color: this.symbolColors[kind] });
     }
     this.glow.end();
   }

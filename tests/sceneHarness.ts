@@ -1,5 +1,6 @@
 import { vi } from 'vitest';
 import { ArcadeScene, type ArcadeCallbacks, type ArcadeView, type Difficulty } from '../src/game/ArcadeScene';
+import type { PowerUpKind } from '../src/game/PowerSymbols';
 
 export const FRAME_MS = 16.67;
 
@@ -15,11 +16,22 @@ interface TestWall {
   geometry: { parameters: { width: number } };
 }
 
+interface TestBall {
+  mesh: TestMesh;
+  velocityX: number;
+  velocityY: number;
+}
+
 /** The private state the tests set up directly to create exact collisions. */
 interface SceneInternals {
+  balls: TestBall[];
+  /** These three belong to the first ball. Most tests need no other. */
   ball: TestMesh;
   paddle: TestMesh;
   bricks: TestMesh[];
+  powerUps: { kind: PowerUpKind; mesh: TestMesh }[];
+  laser: { bullets: TestMesh[]; guns: { visible: boolean; children: TestMesh[] } };
+  score: number;
   sideWalls: { visible: boolean; children: TestWall[] };
   level: number;
   lives: number;
@@ -32,7 +44,9 @@ interface SceneInternals {
   removeBricks(): void;
   prepareServe(): void;
   launchBall(): void;
-  activatePowerUp(kind: 'wide' | 'life' | 'slow', timestamp: number): void;
+  activatePowerUp(kind: PowerUpKind, timestamp: number): void;
+  dropPowerUp(x: number, y: number, kind: PowerUpKind): void;
+  choosePowerUp(): PowerUpKind;
 }
 
 /** Runs the real scene, advancing its animation loop by hand. Needs a mocked WebGLRenderer. */
@@ -61,6 +75,11 @@ export function createHarness(difficulty: Difficulty, view: Partial<ArcadeView> 
     ...view,
   });
   const state = scene as unknown as SceneInternals;
+  Object.defineProperties(state, {
+    ball: { get: () => state.balls[0].mesh },
+    velocityX: { get: () => state.balls[0].velocityX, set: (value: number) => { state.balls[0].velocityX = value; } },
+    velocityY: { get: () => state.balls[0].velocityY, set: (value: number) => { state.balls[0].velocityY = value; } },
+  });
   const frame = (milliseconds = FRAME_MS) => { now += milliseconds; nextFrame(now); };
   frame();
   scene.start(difficulty);
@@ -73,6 +92,7 @@ export function createHarness(difficulty: Difficulty, view: Partial<ArcadeView> 
     now: () => now,
     skip: (milliseconds: number) => { now += milliseconds; },
     speed: () => Math.hypot(state.velocityX, state.velocityY),
+    speeds: () => state.balls.map(ball => Math.hypot(ball.velocityX, ball.velocityY)),
     fly: (x: number, y: number, velocityX: number, velocityY: number) => {
       state.ball.position.x = x;
       state.ball.position.y = y;

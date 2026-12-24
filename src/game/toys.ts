@@ -43,6 +43,12 @@ export function createBall(): THREE.Mesh<THREE.SphereGeometry, THREE.MeshStandar
   return ball;
 }
 
+/** A fireball glows orange, but stays bright and keeps its dark rim, so it is as easy to see as any ball. */
+export function setBurning({ material }: ReturnType<typeof createBall>, burning: boolean): void {
+  material.color.set(burning ? 0xffc36b : 0xffffff);
+  material.emissive.set(burning ? 0xd85a10 : 0x55524a);
+}
+
 /** The final boss: a grumpy brick. Like the paddle, it is drawn at the given depth. */
 export function createBoss(width: number, height: number, depth: number): THREE.Mesh<RoundedBoxGeometry, THREE.MeshStandardMaterial> {
   const boss = new THREE.Mesh(toyBox(width, height, 0.44, 0.16, 4).translate(0, 0, depth), surfaceMaterial('metal', 0xb45cf0));

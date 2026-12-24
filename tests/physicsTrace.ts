@@ -39,6 +39,8 @@ export function recordTrace(createGame: (difficulty: Difficulty) => Harness, dif
   });
   const game = createGame(difficulty);
   const scene = game.scene as unknown as SteppedScene;
+  // The recorded game knew only these three power-ups, and chose between them like this.
+  game.state.choosePowerUp = () => (['wide', 'life', 'slow'] as const)[Math.floor(Math.random() * 3)];
   const originalStep = scene.step.bind(scene);
   const hash = createHash('sha256');
   const samples: number[][] = [];
