@@ -73,7 +73,10 @@ async function play() {
 }
 const scorePoints = (score: number) => act(async () => { callbacks().onScoreChange(score); });
 const endGame = () => act(async () => { callbacks().onGameOver('lost'); });
-const quit = () => fireEvent.click(screen.getByRole('button', { name: 'Quit to menu' }));
+const quit = () => {
+  fireEvent.click(screen.getByRole('button', { name: 'Quit to menu' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Yes, quit' }));
+};
 
 it('saves the old score when a new game starts before its updates have synced', async () => {
   const slowUpdate = deferredReply();

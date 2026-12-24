@@ -39,6 +39,7 @@ const SOUNDS: Record<SoundEffectName, Note[]> = {
 export class SoundEffects {
   private context: AudioContext | null = null;
   private settings: SoundSettings;
+  private silenced = false;
 
   constructor(settings: SoundSettings) {
     this.settings = settings;
@@ -49,12 +50,25 @@ export class SoundEffects {
   }
 
   async unlock(): Promise<void> {
+    if (this.silenced) return;
     const context = this.getContext();
     if (context?.state === 'suspended') await context.resume();
   }
 
+  /** Cuts off everything that is playing, and stays quiet until `allow` is called. */
+  silence(): void {
+    this.silenced = true;
+    // Notes are scheduled ahead, so closing the context is what stops a melody halfway.
+    void this.context?.close();
+    this.context = null;
+  }
+
+  allow(): void {
+    this.silenced = false;
+  }
+
   play(name: SoundEffectName): void {
-    if (this.settings.muted || this.settings.volume <= 0) return;
+    if (this.silenced || this.settings.muted || this.settings.volume <= 0) return;
     const context = this.getContext();
     if (!context) return;
     if (context.state === 'suspended') void context.resume();

@@ -46,7 +46,8 @@ The tests cover the game physics, the screens and session flow, and the API. The
 - Move the paddle with the mouse, touch, or left/right arrow keys (A / D also work).
 - Press any key or tap to launch the ball at the start of a life.
 - Press Escape to pause or resume. A 3-2-1 countdown runs before the ball moves again.
-- The pause screen asks before **Restart** or **Quit to menu**, and saves the score. The home button beside the score quits at once and also saves it.
+- The pause screen asks before **Restart** or **Quit to menu**, and saves the score. The home button beside the score pauses and asks too.
+- The game pauses and goes quiet by itself when you switch to another tab or window.
 - **Options** has the sound, screen shake and difficulty settings, from the menu or while paused. They are saved on this device. A new difficulty starts with the next game.
 - Browsers generally prevent pages from closing tabs they did not open, so **Exit game** explains that you may need to close the tab yourself.
 

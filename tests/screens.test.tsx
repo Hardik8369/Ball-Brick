@@ -32,6 +32,8 @@ interface ApiCall { method: string; path: string; body: { score?: number; result
 let calls: ApiCall[];
 /** How many notes the page has played. */
 let notes: number;
+/** How many times the page has cut off its sound. */
+let silenced: number;
 
 const sessions = () => calls.filter(call => call.path === '/api/sessions');
 const finishes = () => calls.filter(call => call.path.endsWith('/finish'));
@@ -43,6 +45,7 @@ const inPanel = (title: string, name: string | RegExp) => within(panel(title)).g
 beforeEach(() => {
   calls = [];
   notes = 0;
+  silenced = 0;
   let sessionCount = 0;
   localStorage.clear();
   localStorage.setItem('ball-brick.player-profile.v1', JSON.stringify({ name: 'Tester', age: 30 }));
@@ -56,6 +59,7 @@ beforeEach(() => {
     state = 'running';
     currentTime = 0;
     destination = {};
+    async close() { silenced += 1; }
     createGain() { return { gain: parameter(), connect() {} }; }
     createOscillator() { return { type: '', frequency: parameter(), connect() {}, start() { notes += 1; }, stop() {} }; }
   });
@@ -65,6 +69,7 @@ afterEach(() => {
   cleanup();
   vi.useRealTimers();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
   vi.clearAllMocks();
 });
 
@@ -159,6 +164,134 @@ describe('confirmations', () => {
   });
 });
 
+describe('home button during play', () => {
+  it('pauses and asks, and saves nothing until the player confirms', async () => {
+    await openMenu();
+    await play();
+    await act(async () => { callbacks().onScoreChange(900); });
+    press('Quit to menu');
+    expect(game.pause).toHaveBeenCalledTimes(1);
+    expect(panel('Quit?').textContent).toContain('900');
+    expect(finishes()).toHaveLength(0);
+    fireEvent.click(inPanel('Quit?', 'Yes, quit'));
+    await waitFor(() => expect(finishes()).toHaveLength(1));
+    expect(finishes()[0]).toMatchObject({ path: '/api/sessions/session-1/finish', body: { score: 900, result: 'abandoned' } });
+    expect(button(/Play game/)).toBeTruthy();
+  });
+
+  it('keeps the run when the player stays', async () => {
+    await openMenu();
+    await play();
+    press('Quit to menu');
+    fireEvent.click(inPanel('Quit?', 'Keep playing'));
+    expect(panel('Paused')).toBeTruthy();
+    expect(finishes()).toHaveLength(0);
+    expect(sessions()).toHaveLength(1);
+  });
+
+  it('asks during the countdown too', async () => {
+    await playAndPause();
+    useFakeTimeouts();
+    press('Resume game');
+    press('Quit to menu');
+    expect(panel('Quit?')).toBeTruthy();
+    pass(10_000);
+    expect(game.resume).not.toHaveBeenCalled();
+    expect(finishes()).toHaveLength(0);
+  });
+});
+
+describe('leaving the tab or window', () => {
+  const setHidden = (hidden: boolean) => {
+    Object.defineProperty(document, 'hidden', { configurable: true, value: hidden });
+    fireEvent(document, new Event('visibilitychange'));
+  };
+  const ways: [string, () => void][] = [
+    ['another window', () => fireEvent.blur(window)],
+    ['another tab', () => setHidden(true)],
+  ];
+  afterEach(() => { Reflect.deleteProperty(document, 'hidden'); });
+
+  it.each(ways)('pauses and cuts off the sound when switching to %s', async (_name, leave) => {
+    await openMenu();
+    await play();
+    act(() => { callbacks().onSound('level'); });
+    leave();
+    expect(game.pause).toHaveBeenCalledTimes(1);
+    expect(panel('Paused')).toBeTruthy();
+    expect(silenced).toBe(1);
+    const whenLeaving = notes;
+    act(() => { callbacks().onSound('brick'); });
+    expect(notes).toBe(whenLeaving);
+    expect(finishes()).toHaveLength(0);
+  });
+
+  it.each(ways)('stays paused on return from %s, then counts down after Resume', async (_name, leave) => {
+    await openMenu();
+    await play();
+    leave();
+    useFakeTimeouts();
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    if (document.hidden) setHidden(false);
+    else fireEvent.focus(window);
+    pass(10_000);
+    expect(panel('Paused')).toBeTruthy();
+    expect(game.resume).not.toHaveBeenCalled();
+    const whenBack = notes;
+    press('Resume game');
+    expect(screen.getByRole('timer').textContent).toBe('3');
+    expect(notes).toBeGreaterThan(whenBack);
+    for (let step = 0; step < 3; step += 1) pass(750);
+    expect(game.resume).toHaveBeenCalledTimes(1);
+  });
+
+  it('stops the countdown', async () => {
+    await playAndPause();
+    useFakeTimeouts();
+    press('Resume game');
+    pass(1000);
+    fireEvent.blur(window);
+    pass(10_000);
+    expect(panel('Paused')).toBeTruthy();
+    expect(game.resume).not.toHaveBeenCalled();
+  });
+
+  it('does not start the next level without the player', async () => {
+    await openMenu();
+    await play();
+    useFakeTimeouts();
+    act(() => { callbacks().onLevelChange(2); });
+    fireEvent.blur(window);
+    pass(10_000);
+    expect(panel('Paused')).toBeTruthy();
+    expect(game.resume).not.toHaveBeenCalled();
+    press('Resume game');
+    expect(screen.getAllByText('Sunset Dunes').length).toBeGreaterThan(0);
+  });
+
+  it('pauses a game that was still starting', async () => {
+    await openMenu();
+    press(/Play game/);
+    fireEvent.blur(window);
+    expect(await screen.findByRole('dialog', { name: 'Paused' })).toBeTruthy();
+    expect(game.pause).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps an open question open', async () => {
+    await playAndPause();
+    fireEvent.click(inPanel('Paused', 'Restart'));
+    fireEvent.blur(window);
+    expect(panel('Restart?')).toBeTruthy();
+  });
+
+  it('leaves the menu as it is', async () => {
+    await openMenu();
+    fireEvent.blur(window);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(button(/Play game/)).toBeTruthy();
+  });
+});
+
 describe('options', () => {
   it.each(['Back', 'Done'])('return to the pause panel with "%s"', async name => {
     await playAndPause();
@@ -196,6 +329,7 @@ describe('options', () => {
     expect(finishes()).toHaveLength(0);
 
     press('Quit to menu');
+    press('Yes, quit');
     await waitFor(() => expect(finishes()).toHaveLength(1));
     expect(finishes()[0].body.score).toBe(700);
     await play();

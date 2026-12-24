@@ -115,6 +115,8 @@ export function App() {
   const topScore = useRef<number | null>(null);
   const currentLevel = useRef(1);
   const shakeAllowed = useRef(true);
+  /** The player is in another tab or window. */
+  const away = useRef(false);
   const sessionId = useRef<string | null>(null);
   const currentScore = useRef(0);
   const scoreQueue = useRef<Promise<void>>(Promise.resolve());
@@ -387,7 +389,9 @@ export function App() {
       setBallReady(false);
       scene.current?.start(difficulty);
       setHasPlayed(true);
-      setScreen('playing');
+      // The player may have left while the game was starting.
+      if (away.current) scene.current?.pause();
+      setScreen(away.current ? 'paused' : 'playing');
     } catch (error) {
       scene.current?.hide();
       setScreen('menu');
@@ -432,10 +436,16 @@ export function App() {
   }, [beginGame, endSession, screen]);
 
   const pauseGame = useCallback(() => {
-    if (screen !== 'playing' && screen !== 'resuming') return;
+    if (!inGame || screen === 'paused') return;
     scene.current?.pause();
     setScreen('paused');
-  }, [screen]);
+  }, [inGame, screen]);
+
+  const askToQuit = useCallback(() => {
+    if (!inGame) return;
+    pauseGame();
+    setQuestion('quit');
+  }, [inGame, pauseGame]);
 
   const resumeGame = useCallback(() => {
     if (screen !== 'paused') return;
@@ -457,6 +467,31 @@ export function App() {
     const timer = window.setTimeout(() => setNewLevel(null), LEVEL_INTRO_MS);
     return () => window.clearTimeout(timer);
   }, [newLevel, screen]);
+
+  useEffect(() => {
+    const leave = () => {
+      away.current = true;
+      getSound().silence();
+      pauseGame();
+    };
+    // The game stays paused, so the player decides when to continue.
+    const comeBack = () => {
+      away.current = false;
+      getSound().allow();
+    };
+    const onVisibilityChange = () => {
+      if (document.hidden) leave();
+      else if (document.hasFocus()) comeBack();
+    };
+    window.addEventListener('blur', leave);
+    window.addEventListener('focus', comeBack);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.removeEventListener('blur', leave);
+      window.removeEventListener('focus', comeBack);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [getSound, pauseGame]);
 
   useEffect(() => {
     const onEscape = (event: KeyboardEvent) => {
@@ -500,7 +535,7 @@ export function App() {
     setSoundSettings(settings);
     // Applied at once, so the sound below already has the new volume.
     getSound().configure(settings);
-    playToggleSound();
+    if (!settings.muted) playToggleSound();
   };
 
   const playButtonSound = (event: MouseEvent) => {
@@ -550,7 +585,7 @@ export function App() {
           canPause={screen === 'playing' || screen === 'resuming'}
           covered={screen === 'paused' || screen === 'levelup'}
           onPause={pauseGame}
-          onQuit={() => void quitToMenu()}
+          onQuit={askToQuit}
         />
       )}
 
